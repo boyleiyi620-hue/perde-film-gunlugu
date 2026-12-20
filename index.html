@@ -2731,11 +2731,12 @@ function createShelf(){
 }
 
 function openSettings(){
-  $("sbStatus").textContent = USE_SUPABASE ? "Yapılandırılmış (USE_SUPABASE=true)" : "Bağlı değil (demo)";
-  $("sbStatus").style.color = USE_SUPABASE ? "#7bd88f" : "var(--star)";
-  $("authStatus").textContent = USE_SUPABASE
-    ? "Supabase modu açık. Oturum: (burada auth durumu gösterilebilir)."
-    : "Demo mod (localStorage). Supabase bağlamak için JS'deki ayarları aç.";
+  $("sbStatus").textContent = USE_SUPABASE && sb ? "Bağlı" : "Bağlı değil";
+  $("sbStatus").style.color = USE_SUPABASE && sb ? "#7bd88f" : "var(--star)";
+  $("authStatus").textContent = currentUser
+    ? `${currentUser.email} olarak giriş yapıldı.`
+    : USE_SUPABASE ? "Supabase bağlı. Giriş yapmak için Giriş / Kayıt düğmesini kullan."
+    : "Demo mod. Supabase bağlamak için JS ayarlarını düzenle.";
   openModal("modal-settings");
 }
 
