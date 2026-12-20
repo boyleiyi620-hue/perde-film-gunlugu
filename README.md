@@ -3,7 +3,7 @@
 Supabase bağlı, tek sayfa (HTML/CSS/JS) film günlüğü uygulaması.
 
 ## Özellikler
-- Gerçek film kataloğu: IMDb resmi veri seti (`title.basics` + `title.ratings`) Supabase `titles` tablosuna aktarılır; afişler IMDb ID'den üretilir. sampleapis.com yedek kaynaktır. Arama ve "Tüm Filmler" doğrudan Supabase'i sorgular (sayfalama + tür filtresi).
+- Gerçek film kataloğu: IMDb resmi veri seti (`title.basics` + `title.ratings`) Supabase `titles` tablosuna aktarılır. **Sadece 1981 ve sonrası filmler** tutulur; 1980 ve öncesi silinir. Türkçe başlıklar IMDb `title.akas` (region=TR / language=tr) kayıtlarından uygulanır; özgün ad ayrı saklanır. Afişler IMDb ID'den üretilir. sampleapis.com yalnızca Supabase boşsa yedek kaynaktır. Arama ve "Tüm Filmler" doğrudan Supabase'i sorgular (sayfalama + tür filtresi). Arayüz tamamen Türkçedir.
 - E-posta/şifre ile Supabase Auth (kayıt + giriş)
 - Film/dizi arama, puanlama, yorum, izleme tarihi ile günlüğe kaydetme
 - Arkadaş ekleme/çıkarma, arkadaş hareketleri

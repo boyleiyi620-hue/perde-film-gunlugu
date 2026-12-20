@@ -1411,6 +1411,8 @@ textarea.input{resize:vertical;min-height:90px}
  * ##################################################################
  * # Bu sürüm Supabase'e bağlıdır. Auth + log + arkadaş + listeler sunucudadır.
  * # Gerçek filmler IMDb resmi veri setinden (title.basics + title.ratings) Supabase'e aktarılır
+ * # SADECE 1981 ve sonrası filmler. 1980 ve öncesi silinir.
+ * # Türkçe başlıklar IMDb title.akas.tsv.gz içinden region=TR / language=tr kayıtlarından alınır
  * # Kaynak: https://datasets.imdbws.com  (tconst, primaryTitle, startYear, runtimeMinutes, genres, averageRating, numVotes)
  * # Afişler IMDb ID'den images.metahub.space ile üretilir; DB'de URL saklanmaz (yer kazanımı)
  * # Yedek/client-side kaynak: sampleapis.com
@@ -1430,7 +1432,7 @@ const CATALOG = []; // gerçek filmler buraya yüklenecek
 const TITLE_MAP = new Map(); // external_id -> title obj
 const DB_TITLE_MAP = new Map(); // external_id -> db row id
 
-const STORAGE_KEY = "perde_app_cache_v2";
+const STORAGE_KEY = "perde_app_cache_v3";
 function defaultState() {
   return {
     profile: { name: "Misafir", handle: "misafir", bio: "", avatar: "", cover: "https://images.unsplash.com/photo-1478720568477-152d9b164e26?q=80&w=1400&auto=format&fit=crop" },
@@ -1440,7 +1442,7 @@ function defaultState() {
 }
 let state = defaultState();
 function saveCache(){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify({catalog: CATALOG.slice(0,300)})); }catch(e){} }
-function loadCache(){ try{ const r=JSON.parse(localStorage.getItem(STORAGE_KEY)||"null"); if(r&&Array.isArray(r.catalog)){ r.catalog.forEach(addToCatalog); } }catch(e){} }
+function loadCache(){ try{ const r=JSON.parse(localStorage.getItem(STORAGE_KEY)||"null"); if(r&&Array.isArray(r.catalog)){ r.catalog.filter(t=>t.year>=1981).forEach(addToCatalog); } }catch(e){} }
 
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, ctx=document) => Array.from(ctx.querySelectorAll(sel));
@@ -1510,8 +1512,8 @@ async function loadRealMovies(){
       }
     }catch(e){ console.warn('supabase titles load fail', e); }
   }
-  // 2) sampleapis'ten diğer filmleri ekle (CORS açık, yedek kaynak)
-  const cats = ['drama','comedy','action-adventure','animation','classic','horror','family','mystery','scifi-fantasy','western'];
+  // 2) Supabase kataloğu boşsa sampleapis yedek kaynağını kullan
+  const cats = loaded ? [] : ['drama','comedy','action-adventure','animation','classic','horror','family','mystery','scifi-fantasy','western'];
   await Promise.all(cats.map(async (cat)=>{
     try{
       const res = await fetch(`https://api.sampleapis.com/movies/${cat}`);
@@ -1609,6 +1611,7 @@ function dbTitleToLocal(row){
     source: row.source || 'db',
     type: row.media_type || 'movie',
     title: row.title,
+    originalTitle: row.original_title || '',
     year: row.year,
     director: row.director || '',
     runtime: row.runtime_min || null,
@@ -2322,6 +2325,7 @@ function openDetail(titleId, silent){
     <div class="detail-body">
       <span class="tag">${t.type==='tv'?'Dizi':'Film'}</span>
       <h1 class="detail-title">${escapeHtml(t.title)}</h1>
+      ${t.originalTitle && t.originalTitle !== t.title ? `<div class="meta" style="margin-top:-6px">Özgün ad: ${escapeHtml(t.originalTitle)}</div>` : ''}
       <div class="meta">${t.year} · ${escapeHtml(t.director)} · ${t.runtime} dk · ${escapeHtml(t.genres.join(', '))}</div>
 
       <div class="score-row">
