@@ -22,6 +22,15 @@ Supabase bağlı, tek sayfa (HTML/CSS/JS) film günlüğü uygulaması.
 - `index.html` — tüm uygulama (HTML + CSS + JS + kurulum yorumları)
 - `schema.sql` — veritabanı tabloları
 - `rls.sql` — Row Level Security politikaları
+- `scripts/import_imdb.py` — IMDb basics/ratings -> `titles` aktarımı (1981+)
+- `scripts/apply_tr_titles.py` — IMDb akas -> Türkçe film başlıkları
+
+## Katalog kurulumu
+1. IMDb dosyalarını indir: `title.basics.tsv.gz`, `title.ratings.tsv.gz`, `title.akas.tsv.gz` (https://datasets.imdbws.com).
+2. `schema.sql` ve `rls.sql` çalıştır.
+3. `SUPABASE_URL` ve `SUPABASE_SERVICE_KEY` ile `scripts/import_imdb.py` çalıştır.
+4. `SUPABASE_TOKEN` ve `PROJECT_REF` ile `scripts/apply_tr_titles.py` çalıştır. Bu adım Türkçe başlıkları uygular, özgün adı saklar.
+5. Service role/management token'ları asla `index.html` içine koyma.
 
 ## Veri boyutu
 IMDb `title.basics.tsv.gz` yaklaşık 232 MB (açılmış ~1.1 GB), `title.ratings.tsv.gz` yaklaşık 9 MB (açılmış ~29 MB) indirilir. Bu dosyalar Supabase'e yüklenmez; akış okunarak sadece `movie`/`tvMovie` satırları ve gerekli alanlar aktarılır. Afiş URL'si satırda tutulmaz, IMDb ID'den üretilir. Yaklaşık 750–900 bin film için veritabanı büyümesi ~200–350 MB beklenir. Supabase Free planı 500 MB veritabanı sınırı koyar; Pro planı 8 GB sağlar. Aktarım sırasında `pg_database_size()` izlenir; sınırdaya yaklaşılırsa gereksiz index/TV filmleri sadeleştirilir.
