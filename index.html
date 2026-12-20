@@ -611,7 +611,7 @@ ul,ol{margin:0;padding:0;list-style:none}
 .iconbtn.ghost{background:none;border-color:transparent}
 
 /* Tabbar (mobile) */
-.tabbar{position:fixed;bottom:0;left:0;right:0;z-index:40;display:grid;grid-template-columns:repeat(4,1fr);padding:8px 8px calc(10px + env(safe-area-inset-bottom));background:rgba(15,12,20,.96);backdrop-filter:blur(14px);border-top:1px solid rgba(245,239,230,.09)}
+.tabbar{position:fixed;bottom:0;left:0;right:0;z-index:40;display:grid;grid-template-columns:repeat(5,1fr);padding:8px 8px calc(10px + env(safe-area-inset-bottom));background:rgba(15,12,20,.96);backdrop-filter:blur(14px);border-top:1px solid rgba(245,239,230,.09)}
 .tabbar button{background:none;border:0;color:#8E859B;display:flex;flex-direction:column;align-items:center;gap:4px;font:500 11px/1 var(--body);padding:8px 0 4px}
 .tabbar button .ic{width:22px;height:22px}
 .tabbar button.active{color:var(--accent)}
@@ -862,6 +862,26 @@ textarea.input{resize:vertical;min-height:90px}
 .auth-tabs button.on{background:var(--raised);color:var(--ink)}
 .auth-note{font-size:.78rem;color:var(--muted);margin-top:14px;line-height:1.5;text-align:center}
 
+
+/* MOVIES / KEşFET */
+.movie-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:16px}
+.movie-card{background:none;border:0;padding:0;text-align:left;color:inherit;cursor:pointer;min-width:0}
+.movie-card .poster{border-radius:10px;border:1px solid rgba(245,239,230,.08);transition:transform .18s var(--ease),border-color .18s}
+.movie-card:hover .poster{transform:translateY(-3px);border-color:rgba(232,87,63,.6)}
+.movie-card b{display:block;font:600 .86rem/1.25 var(--display);margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.movie-card span{display:block;font-size:.72rem;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.movie-search{display:flex;align-items:center;gap:10px;height:46px;border-radius:13px;border:1px solid rgba(245,239,230,.15);background:#16111D;padding:0 14px;margin:14px 0}
+.movie-search:focus-within{border-color:rgba(232,87,63,.6)}
+.movie-search input{flex:1;min-width:0;background:none;border:0;outline:none;color:var(--ink);font:400 .92rem var(--body)}
+.movie-search .ic{width:18px;height:18px;color:var(--muted)}
+.auth-btn{height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--accent);background:rgba(232,87,63,.12);color:var(--accent);font:600 .82rem var(--body);white-space:nowrap}
+.auth-btn:hover{background:var(--accent);color:var(--accent-ink)}
+.movies-count{font-size:.8rem;color:var(--muted);margin-top:12px}
+.load-more{margin:22px auto 6px;display:block}
+.loading-rec{padding:36px 18px;text-align:center;color:var(--muted);font-size:.9rem;border:1px dashed rgba(245,239,230,.2);border-radius:18px;background:rgba(30,24,38,.4)}
+.spinner{width:26px;height:26px;border:2px solid rgba(245,239,230,.15);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;margin:0 auto 12px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
 /* Misc */
 .muted{color:var(--muted)}
 .divider{height:1px;background:var(--line);margin:18px 0}
@@ -911,6 +931,7 @@ textarea.input{resize:vertical;min-height:90px}
     <a class="brand" href="#" onclick="navigate('home');return false;">perde<span class="dot">.</span></a>
     <nav class="side-nav" aria-label="Ana menü">
       <button data-nav="home" onclick="navigate('home')"><svg class="ic"><use href="#i-home"/></svg><span>Ana sayfa</span></button>
+      <button data-nav="movies" onclick="navigate('movies')"><svg class="ic"><use href="#i-film"/></svg><span>Tüm Filmler</span></button>
       <button data-nav="library" onclick="navigate('library')"><svg class="ic"><use href="#i-bookmark"/></svg><span>Kütüphane</span></button>
       <button data-nav="together" onclick="navigate('together')"><svg class="ic"><use href="#i-users"/></svg><span>Birlikte</span></button>
       <button data-nav="profile" onclick="navigate('profile')"><svg class="ic"><use href="#i-user"/></svg><span>Profil</span></button>
@@ -930,6 +951,7 @@ textarea.input{resize:vertical;min-height:90px}
     <header class="topbar">
       <div class="page-title" id="topTitle"><span class="wordmark">perde<span class="dot">.</span></span></div>
       <div class="topbar-actions">
+        <button class="auth-btn" id="btnAuth" onclick="openAuth()" style="display:none">Giriş / Kayıt</button>
         <button class="iconbtn" id="btnNotif" onclick="openNotifications()" aria-label="Bildirimler">
           <svg class="ic"><use href="#i-bell"/></svg>
           <span class="dot-badge" id="notifDot" style="display:none"></span>
@@ -974,6 +996,21 @@ textarea.input{resize:vertical;min-height:90px}
           <button class="link" onclick="navigate('together')">Tümü</button>
         </div>
         <div class="card" id="homeFeed"></div>
+      </section>
+
+      <!-- MOVIES / KEşFET VIEW -->
+      <section id="view-movies" class="view hide">
+        <p class="greet" style="margin-top:18px">Tüm Filmler</p>
+        <p class="greet-sub">Gerçek film kataloğu — türlere göre gez, ara, puanla ve günlüğüne ekle.</p>
+
+        <div class="movie-search">
+          <svg class="ic"><use href="#i-search"/></svg>
+          <input id="movieSearchInput" type="text" placeholder="Film adı ara..." oninput="renderMovies(true)">
+        </div>
+        <div class="chip-row" id="movieGenreChips"></div>
+        <p class="movies-count" id="moviesCount"></p>
+        <div class="movie-grid" id="movieGrid"></div>
+        <button class="btn ghost load-more" id="moviesMore" onclick="showMoreMovies()">Daha fazla göster</button>
       </section>
 
       <!-- LIBRARY VIEW -->
@@ -1084,6 +1121,7 @@ textarea.input{resize:vertical;min-height:90px}
 <!-- Mobile Tabbar -->
 <nav class="tabbar" aria-label="Sekmeler">
   <button data-nav="home" onclick="navigate('home')"><svg class="ic"><use href="#i-home"/></svg><span>Ana</span></button>
+  <button data-nav="movies" onclick="navigate('movies')"><svg class="ic"><use href="#i-film"/></svg><span>Filmler</span></button>
   <button data-nav="library" onclick="navigate('library')"><svg class="ic"><use href="#i-bookmark"/></svg><span>Kütüphane</span></button>
   <button data-nav="together" onclick="navigate('together')"><svg class="ic"><use href="#i-users"/></svg><span>Birlikte</span></button>
   <button data-nav="profile" onclick="navigate('profile')"><svg class="ic"><use href="#i-user"/></svg><span>Profil</span></button>
@@ -1454,22 +1492,32 @@ function addToCatalog(t){
 }
 
 async function loadRealMovies(){
-  const cats = ['drama','comedy','action-adventure','animation','classic','horror','family','mystery','scifi-fantasy','western'];
   let loaded = 0;
+  // 1) Supabase titles tablosundan gerçek filmleri çek (anon okuma açık)
+  if(window.supabase){
+    try{
+      if(!sb) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+      const { data: rows, error } = await sb.from('titles').select('*').order('id',{ascending:true}).limit(1000);
+      if(!error && rows && rows.length){
+        rows.forEach(dbTitleToLocal);
+        loaded = rows.length;
+      }
+    }catch(e){ console.warn('supabase titles load fail', e); }
+  }
+  // 2) sampleapis'ten de的其他 filmleri ekle (CORS açık, yedek kaynak)
+  const cats = ['drama','comedy','action-adventure','animation','classic','horror','family','mystery','scifi-fantasy','western'];
   await Promise.all(cats.map(async (cat)=>{
     try{
       const res = await fetch(`https://api.sampleapis.com/movies/${cat}`);
       if(!res.ok) return;
       const data = await res.json();
       (data||[]).forEach(it => { addToCatalog(normalizeMovie(it, cat)); loaded++; });
-    }catch(e){ console.warn('movie load fail', cat, e); }
+    }catch(e){ /* sessiz geç */ }
   }));
-  // enrich some well-known titles with better metadata
   enrichKnown();
-  // update UI
   renderAll();
   if(loaded>0) toast(`${CATALOG.length} gerçek film yüklendi.`);
-  else toast('Filmler yüklenemedi, ama arama ile ekleyebilirsin.');
+  else toast('Filmler yüklenemedi.');
   saveCache();
 }
 function enrichKnown(){
@@ -1482,17 +1530,21 @@ async function sbInit(){
   const { data } = await sb.auth.getSession();
   sessionReady = true;
   if(data && data.session){ await onSignedIn(data.session.user); }
-  else { renderAll(); showAuthBanner(); }
+  else { renderAll(); }
   sb.auth.onAuthStateChange(async (_event, session) => {
     if(session && session.user) await onSignedIn(session.user);
-    else { currentUser = null; state = defaultState(); renderAll(); showAuthBanner(); }
+    else { currentUser = null; state = defaultState(); renderAll(); }
   });
 }
 
-function showAuthBanner(){
-  // show login prompt in home
+function renderAuthUI(){
+  const btn = $("btnAuth");
+  if(!btn) return;
+  btn.style.display = currentUser ? "none" : "inline-flex";
+  const side = $("sideName");
+  if(side && !currentUser) side.textContent = "Misafir";
   const greet = $("greetSub");
-  if(greet && !currentUser) greet.innerHTML = 'Gerçek filmleri görmek için giriş yap. <button class="link" onclick="openAuth()">Giriş / Kayıt</button>';
+  if(greet && !currentUser && currentView === "home") greet.innerHTML = 'Gerçek filmleri görmek için giriş yapın — <button class="link" onclick="openAuth()">Giriş / Kayıt ol</button>';
 }
 
 async function onSignedIn(user){
@@ -1661,8 +1713,13 @@ async function submitAuth(){
     if(authMode==='up'){
       const { data, error } = await sb.auth.signUp({ email, password, options:{ data:{ display_name: name || email.split('@')[0] } } });
       if(error) throw error;
-      msg.textContent = 'Kayıt oluşturuldu. E-posta doğrulama açıksa mailini kontrol et, değilse giriş yapıldı.';
-      if(data.session){ closeModal('modal-auth'); toast('Hoş geldin!'); }
+      if(data.session){
+        msg.textContent = 'Kayıt oluşturuldu, giriş yapıldı.';
+        closeModal('modal-auth'); toast('Hoş geldin!');
+      } else {
+        msg.textContent = 'Kayıt oluşturuldu! Şimdi "Giriş" sekmesine geçip e-posta ve şifrenle giriş yap.';
+        switchAuthTab('in');
+      }
     } else {
       const { data, error } = await sb.auth.signInWithPassword({ email, password });
       if(error) throw error;
@@ -1705,7 +1762,7 @@ function navigate(view){
   // nav active states
   $$("[data-nav]").forEach(btn => btn.classList.toggle("active", btn.dataset.nav === view));
   // top title
-  const titles = { home: null, library: "Kütüphane", together: "Birlikte", profile: "Profil", detail: "Detay" };
+  const titles = { home: null, movies: "Tüm Filmler", library: "Kütüphane", together: "Birlikte", profile: "Profil", detail: "Detay" };
   if(view === "home"){
     $("topTitle").innerHTML = `<span class="wordmark">perde<span class="dot">.</span></span>`;
   } else {
@@ -1717,6 +1774,7 @@ function navigate(view){
 
 function renderView(view){
   if(view==="home") renderHome();
+  if(view==="movies") renderMovies();
   if(view==="library") renderLibrary();
   if(view==="together") renderTogether();
   if(view==="profile") renderProfile();
@@ -1724,6 +1782,7 @@ function renderView(view){
 
 function renderAll(){
   renderSideUser();
+  renderAuthUI();
   renderView(currentView);
   updateNotifDot();
 }
@@ -1738,6 +1797,71 @@ function renderSideUser(){
   else { av.textContent = initials(p.name); }
 }
 
+/* -------------------- MOVIES / KEşFET -------------------- */
+let movieLimit = 18;
+let movieGenre = "Tümü";
+let movieQuery = "";
+
+function allGenres(){
+  const set = new Set();
+  CATALOG.forEach(t => (t.genres||[]).forEach(g => set.add(g)));
+  return ["Tümü", ...Array.from(set).sort((a,b)=>a.localeCompare(b,'tr'))];
+}
+function renderMovieChips(){
+  const wrap = $("movieGenreChips");
+  if(!wrap) return;
+  wrap.innerHTML = allGenres().map(g =>
+    `<button class="chip ${g===movieGenre?'on':''}" onclick="setMovieGenre('${g.replace(/'/g,"\\'")}',this)">${escapeHtml(g)}</button>`
+  ).join('');
+}
+function setMovieGenre(g, btn){
+  movieGenre = g;
+  movieLimit = 18;
+  $$("#movieGenreChips .chip").forEach(c=>c.classList.toggle("on", c===btn));
+  renderMovies();
+}
+function filteredMovies(){
+  const q = movieQuery.trim().toLowerCase();
+  return CATALOG.filter(t => {
+    if(movieGenre !== "Tümü" && !(t.genres||[]).includes(movieGenre)) return false;
+    if(q && !(t.title||"").toLowerCase().includes(q) && !(t.director||"").toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+function renderMovies(reset){
+  if(reset) movieLimit = 18;
+  if($("movieSearchInput")) movieQuery = $("movieSearchInput").value || "";
+  renderMovieChips();
+  const list = filteredMovies();
+  const shown = list.slice(0, movieLimit);
+  const grid = $("movieGrid");
+  if(!grid) return;
+  if(!CATALOG.length){
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="spinner"></div><b>Filmler yükleniyor...</b>Katalog Supabase'ten alınıyor.</div>`;
+    $("moviesCount").textContent = "";
+    $("moviesMore").style.display = "none";
+    return;
+  }
+  if(!list.length){
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Sonuç yok</b>Başka bir arama veya tür dene.</div>`;
+    $("moviesCount").textContent = "0 film";
+    $("moviesMore").style.display = "none";
+    return;
+  }
+  grid.innerHTML = shown.map(t => `
+    <button class="movie-card" onclick="openDetail('${t.id}')">
+      <img class="poster" src="${escapeHtml(t.poster)}" alt="${escapeHtml(t.title)}" loading="lazy" onerror="this.src='https://placehold.co/400x600/2a2234/f5efe6?text='+encodeURIComponent(this.alt)">
+      <b>${escapeHtml(t.title)}</b>
+      <span>${t.year||''} ${(t.genres||[])[0]||''}</span>
+    </button>`).join('');
+  $("moviesCount").textContent = `${list.length} film gösteriliyor${list.length>movieLimit ? ` · ${movieLimit} tanesi görünüyor` : ''}`;
+  $("moviesMore").style.display = list.length > movieLimit ? "block" : "none";
+}
+function showMoreMovies(){
+  movieLimit += 18;
+  renderMovies();
+}
+
 /* -------------------- HOME -------------------- */
 let recOffset = 0;
 function getUnwatched(){
@@ -1746,7 +1870,8 @@ function getUnwatched(){
 }
 function getRecommendation(){
   const pool = getUnwatched();
-  if(pool.length === 0) return CATALOG[0];
+  if(!CATALOG.length) return null;
+  if(pool.length === 0) return CATALOG[recOffset % CATALOG.length];
   return pool[recOffset % pool.length];
 }
 function shuffleRecommendation(){
@@ -1764,6 +1889,10 @@ function renderHome(){
 
   // hero rec
   const rec = getRecommendation();
+  if(!rec){
+    $("heroRec").innerHTML = `<div class="loading-rec"><div class="spinner"></div><b>Filmler yükleniyor...</b><div>Gerçek katalog Supabase'ten alınıyor. Birazdan öneriler burada görünecek.</div></div>`;
+    $("moreRecs").innerHTML = "";
+  } else {
   const reason = recReason(rec);
   $("heroRec").innerHTML = `
     <div class="hero-rec">
@@ -1792,6 +1921,7 @@ function renderHome(){
       <span class="match">%${matchScore(t)}</span>
     </button>
   `).join('');
+  }
 
   // stats
   const year = new Date().getFullYear();
@@ -2953,18 +3083,16 @@ function resetDemo(){
   location.reload();
 }
 
-// show auth button in topbar when logged out
-function updateAuthUI(){
-  // handled by showAuthBanner/render
-}
 /* -------------------- INIT -------------------- */
 async function init(){
   buildStarPicker();
   loadCache();
+  renderAuthUI();
   renderAll();
   navigate('home');
-  // load real movies first (so UI has content)
-  loadRealMovies();
+  // supabase client'ı oluştur, sonra gerçek filmleri yükle
+  if(window.supabase && !sb) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  await loadRealMovies();
   // then connect supabase
   try{
     await sbInit();
