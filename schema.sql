@@ -56,6 +56,7 @@ create index if not exists titles_year_idx on public.titles (year desc);
 create index if not exists titles_media_type_idx on public.titles (media_type);
 create index if not exists titles_votes_idx on public.titles (num_votes desc);
 create index if not exists titles_title_trgm_idx on public.titles using gin (title gin_trgm_ops);
+create index if not exists titles_original_title_trgm_idx on public.titles using gin (original_title gin_trgm_ops);
 create index if not exists titles_genres_gin_idx on public.titles using gin (genres);
 
 create table if not exists public.logs (

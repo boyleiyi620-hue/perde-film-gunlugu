@@ -1859,7 +1859,7 @@ async function renderMovies(reset){
     const q = movieQuery.trim().toLowerCase();
     const list = CATALOG.filter(t => {
       if(movieGenre !== "Tümü" && !(t.genres||[]).includes(movieGenre)) return false;
-      if(q && !(t.title||"").toLowerCase().includes(q)) return false;
+      if(q && !((t.title||"").toLowerCase().includes(q) || (t.originalTitle||"").toLowerCase().includes(q))) return false;
       return true;
     });
     movieTotal = list.length;
@@ -1878,7 +1878,8 @@ async function renderMovies(reset){
       .gte('year',1981)
       .order('num_votes', { ascending:false })
       .range(movieOffset, movieOffset + MOVIE_PAGE - 1);
-    if(movieQuery.trim()) query = query.ilike('title', `%${movieQuery.trim()}%`);
+    const sf = orSearch(movieQuery);
+    if(sf) query = query.or(sf);
     if(movieGenre !== "Tümü") query = query.contains('genres', [movieGenre]);
     const { data, error, count } = await query;
     if(req !== movieReqId) return;
@@ -1895,6 +1896,21 @@ async function renderMovies(reset){
     $("moviesCount").textContent = "";
     $("moviesMore").style.display = "none";
   }
+}
+function normalizeSearchText(raw){
+  let q = (raw || '').trim().toLocaleLowerCase('tr').replace(/[,()\\]/g, ' ').replace(/\s+/g, ' ').trim();
+  const aliases = {
+    'hery poter': 'harry potter',
+    'hary poter': 'harry potter',
+    'harry poter': 'harry potter',
+    'interstalar': 'interstellar',
+    'yildizlararasi': 'yıldızlararası'
+  };
+  return aliases[q] || q;
+}
+function orSearch(q){
+  const v = normalizeSearchText(q);
+  return v ? `title.ilike.*${v}*,original_title.ilike.*${v}*` : '';
 }
 function showMoreMovies(){
   movieOffset += MOVIE_PAGE;
@@ -2104,8 +2120,9 @@ async function renderSearchResults(q){
     try{
       let query = sb.from('titles').select('*').eq('media_type','movie')
         .gte('year',1981)
-        .order('num_votes', { ascending:false }).limit(12);
-      if(q) query = query.ilike('title', `%${q}%`);
+        .order('num_votes', { ascending:false }).limit(24);
+      const sf = orSearch(q);
+      if(sf) query = query.or(sf);
       const { data, error } = await query;
       if(error) throw error;
       items = (data||[]).map(dbTitleToLocal);
@@ -2114,7 +2131,7 @@ async function renderSearchResults(q){
   if(req !== searchReqId) return;
   if(!items.length){
     const lq = q.toLowerCase();
-    items = CATALOG.filter(t => !lq || (t.title||"").toLowerCase().includes(lq)).slice(0,12);
+    items = CATALOG.filter(t => !lq || (t.title||"").toLowerCase().includes(lq) || (t.originalTitle||"").toLowerCase().includes(lq)).slice(0,24);
   }
   if(searchType !== "all") items = items.filter(t => t.type === searchType);
 
