@@ -1503,7 +1503,7 @@ async function loadRealMovies(){
   if(window.supabase){
     try{
       if(!sb) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      const { data: rows, error } = await sb.from('titles').select('*').order('num_votes',{ascending:false}).limit(600);
+      const { data: rows, error } = await sb.from('titles').select('*').gte('year',1981).order('num_votes',{ascending:false}).limit(600);
       if(!error && rows && rows.length){
         rows.forEach(dbTitleToLocal);
         loaded = rows.length;
@@ -1517,7 +1517,7 @@ async function loadRealMovies(){
       const res = await fetch(`https://api.sampleapis.com/movies/${cat}`);
       if(!res.ok) return;
       const data = await res.json();
-      (data||[]).forEach(it => { addToCatalog(normalizeMovie(it, cat)); loaded++; });
+      (data||[]).forEach(it => { const m=normalizeMovie(it, cat); if(m.year && m.year>=1981){ addToCatalog(m); loaded++; } });
     }catch(e){ /* sessiz geç */ }
   }));
   enrichKnown();
@@ -1578,7 +1578,7 @@ async function loadAllFromSupabase(){
     state.profile.cover = prof.cover_url || state.profile.cover;
   }
   // titles cache from db (so logs/lists resolve)
-  const { data: titles } = await sb.from('titles').select('*').order('created_at',{ascending:false}).limit(500);
+  const { data: titles } = await sb.from('titles').select('*').gte('year',1981).order('created_at',{ascending:false}).limit(500);
   (titles||[]).forEach(dbTitleToLocal);
   // logs
   const { data: logs } = await sb.from('logs').select('*').eq('user_id', currentUser.id).order('watched_on',{ascending:false});
@@ -1872,6 +1872,7 @@ async function renderMovies(reset){
   try{
     let query = sb.from('titles').select('*', { count:'exact' })
       .eq('media_type','movie')
+      .gte('year',1981)
       .order('num_votes', { ascending:false })
       .range(movieOffset, movieOffset + MOVIE_PAGE - 1);
     if(movieQuery.trim()) query = query.ilike('title', `%${movieQuery.trim()}%`);
@@ -2099,6 +2100,7 @@ async function renderSearchResults(q){
   if(sb){
     try{
       let query = sb.from('titles').select('*').eq('media_type','movie')
+        .gte('year',1981)
         .order('num_votes', { ascending:false }).limit(12);
       if(q) query = query.ilike('title', `%${q}%`);
       const { data, error } = await query;
