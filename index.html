@@ -970,7 +970,10 @@ textarea.input{resize:vertical;min-height:90px}
 
         <div class="section-head">
           <h2>Bu akşam için</h2>
-          <button class="link" onclick="shuffleRecommendation()">Başka öner</button>
+          <span style="display:flex;gap:14px;align-items:center">
+            <button class="link" onclick="navigate('movies')">Tüm filmler</button>
+            <button class="link" onclick="shuffleRecommendation()">Başka öner</button>
+          </span>
         </div>
         <div id="heroRec"></div>
         <div id="moreRecs"></div>
