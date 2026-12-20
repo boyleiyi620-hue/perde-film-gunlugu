@@ -1557,7 +1557,7 @@ function enrichKnown(){
 /* -------------------- SUPABASE -------------------- */
 async function sbInit(){
   ensureSupabase();
-  if(!sb) return;
+  if(!sb){ sessionReady = true; renderAll(); return; }
   const { data, error } = await sb.auth.getSession();
   sessionReady = true;
   if(error) console.warn('Oturum okunamadı', error);
@@ -1572,7 +1572,9 @@ async function sbInit(){
 function renderAuthUI(){
   const btn = $("btnAuth");
   if(!btn) return;
-  btn.style.display = currentUser ? "none" : "inline-flex";
+  // Oturum kontrolü bitmeden "Giriş" düğmesini göstermeyerek gereksiz
+  // "çıkış yapılmış" görüntüsünü önle.
+  btn.style.display = (!sessionReady || currentUser) ? "none" : "inline-flex";
   const side = $("sideName");
   if(side && !currentUser) side.textContent = "Misafir";
   const greet = $("greetSub");
@@ -3240,16 +3242,18 @@ async function init(){
   renderAll();
   const startView = new URLSearchParams(location.search).get("view");
   navigate(["home","movies","library","together","profile"].includes(startView) ? startView : "home");
-  // supabase client'ı bir kez oluştur, sonra gerçek filmleri yükle
+  // supabase client'ı bir kez oluştur; önce kalıcı oturumu geri yükle
   ensureSupabase();
-  await loadRealMovies();
-  // then connect supabase
   try{
     await sbInit();
   }catch(e){
     console.error('Supabase init error', e);
+    sessionReady = true;
+    renderAll();
     toast('Supabase bağlantı hatası. Yine de filmleri gezebilirsin.');
   }
+  // sonra gerçek filmleri yükle
+  await loadRealMovies();
 }
 
 init();
