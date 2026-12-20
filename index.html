@@ -1435,6 +1435,21 @@ let sb = null;
 let currentUser = null;
 let sessionReady = false;
 
+// Oturum tarayıcıda kalıcıdır: bir kez giriş yapıldıktan sonra sayfa
+// yenilense veya uygulama kapatılıp açılsa da Supabase oturumu korunur.
+function ensureSupabase(){
+  if(sb) return sb;
+  if(!window.supabase) return null;
+  const authOptions = {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true
+  };
+  try{ authOptions.storage = window.localStorage; }catch(e){}
+  sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: authOptions });
+  return sb;
+}
+
 const CATALOG = []; // gerçek filmler buraya yüklenecek
 const TITLE_MAP = new Map(); // external_id -> title obj
 const DB_TITLE_MAP = new Map(); // external_id -> db row id
@@ -1511,7 +1526,7 @@ async function loadRealMovies(){
   // 1) Supabase titles tablosundan gerçek filmleri çek (anon okuma açık)
   if(window.supabase){
     try{
-      if(!sb) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+      ensureSupabase();
       const { data: rows, error } = await sb.from('titles').select('*').gte('year',1981).order('num_votes',{ascending:false}).limit(600);
       if(!error && rows && rows.length){
         rows.forEach(dbTitleToLocal);
@@ -1541,10 +1556,12 @@ function enrichKnown(){
 }
 /* -------------------- SUPABASE -------------------- */
 async function sbInit(){
-  sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  const { data } = await sb.auth.getSession();
+  ensureSupabase();
+  if(!sb) return;
+  const { data, error } = await sb.auth.getSession();
   sessionReady = true;
-  if(data && data.session){ await onSignedIn(data.session.user); }
+  if(error) console.warn('Oturum okunamadı', error);
+  if(data && data.session && data.session.user){ await onSignedIn(data.session.user); }
   else { renderAll(); }
   sb.auth.onAuthStateChange(async (_event, session) => {
     if(session && session.user) await onSignedIn(session.user);
@@ -1563,7 +1580,9 @@ function renderAuthUI(){
 }
 
 async function onSignedIn(user){
+  const sameUser = currentUser && currentUser.id === user.id;
   currentUser = user;
+  if(sameUser && sessionReady) { renderAuthUI(); return; }
   await ensureProfile(user);
   await loadAllFromSupabase();
   renderAll();
@@ -1621,6 +1640,8 @@ function dbTitleToLocal(row){
     originalTitle: row.original_title || '',
     year: row.year,
     director: row.director || '',
+    writers: row.writers || '',
+    castList: row.cast_list || '',
     runtime: row.runtime_min || null,
     genres: row.genres || [],
     poster: row.poster_url || (row.source === 'imdb' && row.external_id
@@ -1696,13 +1717,13 @@ function openAuth(){
         <div class="sheet-title">perde'ye giriş yap</div>
         <button class="iconbtn ghost" onclick="closeModal('modal-auth')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
       </div>
-      <p class="sheet-desc">Gerçek film günlüğünü kullanmak için hesap oluştur veya giriş yap.</p>
+      <p class="sheet-desc">Gerçek film günlüğünü kullanmak için hesap oluştur veya giriş yap. Giriş yaptıktan sonra bu cihazda oturum açık kalır.</p>
       <div class="auth-tabs">
         <button class="on" id="authTabIn" onclick="switchAuthTab('in')">Giriş</button>
         <button id="authTabUp" onclick="switchAuthTab('up')">Kayıt ol</button>
       </div>
-      <div class="field"><label for="authEmail">E-posta</label><input class="input" id="authEmail" type="email" placeholder="ornek@mail.com"></div>
-      <div class="field"><label for="authPass">Şifre</label><input class="input" id="authPass" type="password" placeholder="En az 6 karakter"></div>
+      <div class="field"><label for="authEmail">E-posta</label><input class="input" id="authEmail" type="email" autocomplete="email" placeholder="ornek@mail.com"></div>
+      <div class="field"><label for="authPass">Şifre</label><input class="input" id="authPass" type="password" autocomplete="current-password" placeholder="En az 6 karakter"></div>
       <div class="field" id="authNameWrap" style="display:none"><label for="authName">Görünen ad</label><input class="input" id="authName" type="text" placeholder="Adın"></div>
       <p class="meta" id="authMsg" style="min-height:1.2em;margin-bottom:8px"></p>
       <div class="sheet-foot">
@@ -1734,8 +1755,9 @@ async function submitAuth(){
       const { data, error } = await sb.auth.signUp({ email, password, options:{ data:{ display_name: name || email.split('@')[0] } } });
       if(error) throw error;
       if(data.session){
+        await onSignedIn(data.session.user);
         msg.textContent = 'Kayıt oluşturuldu, giriş yapıldı.';
-        closeModal('modal-auth'); toast('Hoş geldin!');
+        closeModal('modal-auth'); toast('Hoş geldin! Oturum açık kalacak.');
       } else {
         msg.textContent = 'Kayıt oluşturuldu! Şimdi "Giriş" sekmesine geçip e-posta ve şifrenle giriş yap.';
         switchAuthTab('in');
@@ -1743,7 +1765,8 @@ async function submitAuth(){
     } else {
       const { data, error } = await sb.auth.signInWithPassword({ email, password });
       if(error) throw error;
-      closeModal('modal-auth'); toast('Giriş yapıldı.');
+      if(data && data.user) await onSignedIn(data.user);
+      closeModal('modal-auth'); toast('Giriş yapıldı. Oturum açık kalacak.');
     }
   }catch(e){
     msg.textContent = 'Hata: ' + (e.message || e);
@@ -2350,7 +2373,10 @@ function openDetail(titleId, silent){
       <span class="tag">${t.type==='tv'?'Dizi':'Film'}</span>
       <h1 class="detail-title">${escapeHtml(t.title)}</h1>
       ${t.originalTitle && t.originalTitle !== t.title ? `<div class="meta" style="margin-top:-6px">Özgün ad: ${escapeHtml(t.originalTitle)}</div>` : ''}
-      <div class="meta">${t.year} · ${escapeHtml(t.director)} · ${t.runtime} dk · ${escapeHtml(t.genres.join(', '))}</div>
+      <div class="meta">${[t.year, t.runtime ? t.runtime + ' dk' : '', ...(t.genres||[])].filter(Boolean).map(escapeHtml).join(' · ')}</div>
+      ${t.director ? `<div class="meta" style="margin-top:6px"><b>Yönetmen:</b> ${escapeHtml(t.director)}</div>` : ''}
+      ${t.writers ? `<div class="meta"><b>Senarist:</b> ${escapeHtml(t.writers)}</div>` : ''}
+      ${t.castList ? `<div class="meta"><b>Oyuncular:</b> ${escapeHtml(t.castList)}</div>` : ''}
 
       <div class="score-row">
         <div>
@@ -3214,8 +3240,8 @@ async function init(){
   renderAll();
   const startView = new URLSearchParams(location.search).get("view");
   navigate(["home","movies","library","together","profile"].includes(startView) ? startView : "home");
-  // supabase client'ı oluştur, sonra gerçek filmleri yükle
-  if(window.supabase && !sb) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  // supabase client'ı bir kez oluştur, sonra gerçek filmleri yükle
+  ensureSupabase();
   await loadRealMovies();
   // then connect supabase
   try{

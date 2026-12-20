@@ -48,10 +48,11 @@ create table if not exists public.titles (
   runtime_min integer,
   vote numeric(3,1),
   num_votes integer default 0,
+  writers text,
+  cast_list text,
   created_at timestamptz default now(),
   unique(source, external_id)
 );
-create index if not exists titles_title_idx on public.titles (title);
 create index if not exists titles_year_idx on public.titles (year desc);
 create index if not exists titles_media_type_idx on public.titles (media_type);
 create index if not exists titles_votes_idx on public.titles (num_votes desc);
