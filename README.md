@@ -10,6 +10,7 @@ Supabase bağlı, tek sayfa (HTML/CSS/JS) film günlüğü uygulaması.
 - Ortak listeler, listeye film ekleme ve oy verme
 - Kütüphane, raflar, rozetler, profil, bildirimler
 - Yıl özeti, öneriler
+- PWA: ana ekrana yükleme, standalone görünüm, çevrimdışı kabuk ve uygulama ikonları (`manifest.webmanifest`, `sw.js`, `icons/`)
 
 ## Kurulum
 1. `index.html` dosyasını bir statik sunucuda yayınla (veya doğrudan aç).
