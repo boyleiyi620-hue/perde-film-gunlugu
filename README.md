@@ -3,7 +3,7 @@
 Supabase bağlı, tek sayfa (HTML/CSS/JS) film günlüğü uygulaması.
 
 ## Özellikler
-- Gerçek film kataloğu (sampleapis.com; tarayıcıdan yüklenir, Supabase `titles` tablosuna önbelleklenir)
+- Gerçek film kataloğu: IMDb resmi veri seti (`title.basics` + `title.ratings`) Supabase `titles` tablosuna aktarılır; afişler IMDb ID'den üretilir. sampleapis.com yedek kaynaktır. Arama ve "Tüm Filmler" doğrudan Supabase'i sorgular (sayfalama + tür filtresi).
 - E-posta/şifre ile Supabase Auth (kayıt + giriş)
 - Film/dizi arama, puanlama, yorum, izleme tarihi ile günlüğe kaydetme
 - Arkadaş ekleme/çıkarma, arkadaş hareketleri
@@ -22,6 +22,9 @@ Supabase bağlı, tek sayfa (HTML/CSS/JS) film günlüğü uygulaması.
 - `index.html` — tüm uygulama (HTML + CSS + JS + kurulum yorumları)
 - `schema.sql` — veritabanı tabloları
 - `rls.sql` — Row Level Security politikaları
+
+## Veri boyutu
+IMDb `title.basics.tsv.gz` yaklaşık 232 MB (açılmış ~1.1 GB), `title.ratings.tsv.gz` yaklaşık 9 MB (açılmış ~29 MB) indirilir. Bu dosyalar Supabase'e yüklenmez; akış okunarak sadece `movie`/`tvMovie` satırları ve gerekli alanlar aktarılır. Afiş URL'si satırda tutulmaz, IMDb ID'den üretilir. Yaklaşık 750–900 bin film için veritabanı büyümesi ~200–350 MB beklenir. Supabase Free planı 500 MB veritabanı sınırı koyar; Pro planı 8 GB sağlar. Aktarım sırasında `pg_database_size()` izlenir; sınırdaya yaklaşılırsa gereksiz index/TV filmleri sadeleştirilir.
 
 ## Not
 Anon/publishable key frontend'de güvenle kullanılabilir (RLS korur). Service role key asla frontend'e konmaz.

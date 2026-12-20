@@ -1,4 +1,5 @@
 create extension if not exists "uuid-ossp";
+create extension if not exists pg_trgm;
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -45,9 +46,17 @@ create table if not exists public.titles (
   overview text,
   genres text[] default '{}',
   runtime_min integer,
+  vote numeric(3,1),
+  num_votes integer default 0,
   created_at timestamptz default now(),
   unique(source, external_id)
 );
+create index if not exists titles_title_idx on public.titles (title);
+create index if not exists titles_year_idx on public.titles (year desc);
+create index if not exists titles_media_type_idx on public.titles (media_type);
+create index if not exists titles_votes_idx on public.titles (num_votes desc);
+create index if not exists titles_title_trgm_idx on public.titles using gin (title gin_trgm_ops);
+create index if not exists titles_genres_gin_idx on public.titles using gin (genres);
 
 create table if not exists public.logs (
   id uuid primary key default uuid_generate_v4(),

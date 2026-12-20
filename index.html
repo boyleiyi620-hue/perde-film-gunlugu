@@ -1410,7 +1410,10 @@ textarea.input{resize:vertical;min-height:90px}
  * PERDE — UYGULAMA (SUPABASE BAĞLI + GERÇEK FİLMLER)
  * ##################################################################
  * # Bu sürüm Supabase'e bağlıdır. Auth + log + arkadaş + listeler sunucudadır.
- * # Gerçek filmler client-side olarak sampleapis.com üzerinden yüklenir
+ * # Gerçek filmler IMDb resmi veri setinden (title.basics + title.ratings) Supabase'e aktarılır
+ * # Kaynak: https://datasets.imdbws.com  (tconst, primaryTitle, startYear, runtimeMinutes, genres, averageRating, numVotes)
+ * # Afişler IMDb ID'den images.metahub.space ile üretilir; DB'de URL saklanmaz (yer kazanımı)
+ * # Yedek/client-side kaynak: sampleapis.com
  * # ve arama ile Supabase "titles" tablosuna önbelleklenir.
  * # NOT: Anon key public'tir (RLS korur). Service role key burada YOKTUR.
  * ################################################################## */
@@ -1500,14 +1503,14 @@ async function loadRealMovies(){
   if(window.supabase){
     try{
       if(!sb) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-      const { data: rows, error } = await sb.from('titles').select('*').order('id',{ascending:true}).limit(1000);
+      const { data: rows, error } = await sb.from('titles').select('*').order('num_votes',{ascending:false}).limit(600);
       if(!error && rows && rows.length){
         rows.forEach(dbTitleToLocal);
         loaded = rows.length;
       }
     }catch(e){ console.warn('supabase titles load fail', e); }
   }
-  // 2) sampleapis'ten de的其他 filmleri ekle (CORS açık, yedek kaynak)
+  // 2) sampleapis'ten diğer filmleri ekle (CORS açık, yedek kaynak)
   const cats = ['drama','comedy','action-adventure','animation','classic','horror','family','mystery','scifi-fantasy','western'];
   await Promise.all(cats.map(async (cat)=>{
     try{
@@ -1610,10 +1613,14 @@ function dbTitleToLocal(row){
     director: row.director || '',
     runtime: row.runtime_min || null,
     genres: row.genres || [],
-    poster: row.poster_url || '',
-    backdrop: row.backdrop_url || row.poster_url || '',
+    poster: row.poster_url || (row.source === 'imdb' && row.external_id
+      ? `https://images.metahub.space/poster/medium/${row.external_id}/img`
+      : 'https://placehold.co/400x600/2a2234/f5efe6?text=' + encodeURIComponent(row.title || 'Film')),
+    backdrop: row.backdrop_url || row.poster_url || (row.source === 'imdb' && row.external_id
+      ? `https://images.metahub.space/background/medium/${row.external_id}/img` : ''),
     overview: row.overview || '',
-    vote: 7.5
+    vote: row.vote != null ? Number(row.vote) : 7.5,
+    numVotes: row.num_votes != null ? Number(row.num_votes) : 0
   };
   DB_TITLE_MAP.set(String(row.external_id||row.id), row.id);
   DB_TITLE_MAP.set('dbid:'+row.id, row.id);
@@ -1801,15 +1808,16 @@ function renderSideUser(){
 }
 
 /* -------------------- MOVIES / KEşFET -------------------- */
-let movieLimit = 18;
+const MOVIE_PAGE = 24;
+const GENRES_TR = ["Aksiyon","Animasyon","Aile","Biyografi","Bilim Kurgu","Dram","Gerilim","Gizem","Komedi","Korku","Klasik","Macera","Müzik","Müzikal","Romantik","Savaş","Spor","Suç","Tarih","Western","Belgesel","Fantastik"];
+let movieOffset = 0;
+let movieTotal = 0;
+let movieItems = [];
 let movieGenre = "Tümü";
 let movieQuery = "";
+let movieReqId = 0;
 
-function allGenres(){
-  const set = new Set();
-  CATALOG.forEach(t => (t.genres||[]).forEach(g => set.add(g)));
-  return ["Tümü", ...Array.from(set).sort((a,b)=>a.localeCompare(b,'tr'))];
-}
+function allGenres(){ return ["Tümü", ...GENRES_TR]; }
 function renderMovieChips(){
   const wrap = $("movieGenreChips");
   if(!wrap) return;
@@ -1819,50 +1827,74 @@ function renderMovieChips(){
 }
 function setMovieGenre(g, btn){
   movieGenre = g;
-  movieLimit = 18;
   $$("#movieGenreChips .chip").forEach(c=>c.classList.toggle("on", c===btn));
-  renderMovies();
+  renderMovies(true);
 }
-function filteredMovies(){
-  const q = movieQuery.trim().toLowerCase();
-  return CATALOG.filter(t => {
-    if(movieGenre !== "Tümü" && !(t.genres||[]).includes(movieGenre)) return false;
-    if(q && !(t.title||"").toLowerCase().includes(q) && !(t.director||"").toLowerCase().includes(q)) return false;
-    return true;
-  });
-}
-function renderMovies(reset){
-  if(reset) movieLimit = 18;
-  if($("movieSearchInput")) movieQuery = $("movieSearchInput").value || "";
-  renderMovieChips();
-  const list = filteredMovies();
-  const shown = list.slice(0, movieLimit);
+function renderMovieCards(items){
   const grid = $("movieGrid");
   if(!grid) return;
-  if(!CATALOG.length){
-    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="spinner"></div><b>Filmler yükleniyor...</b>Katalog Supabase'ten alınıyor.</div>`;
-    $("moviesCount").textContent = "";
-    $("moviesMore").style.display = "none";
-    return;
-  }
-  if(!list.length){
+  if(!items.length){
     grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Sonuç yok</b>Başka bir arama veya tür dene.</div>`;
-    $("moviesCount").textContent = "0 film";
-    $("moviesMore").style.display = "none";
     return;
   }
-  grid.innerHTML = shown.map(t => `
+  grid.innerHTML = items.map(t => `
     <button class="movie-card" onclick="openDetail('${t.id}')">
       <img class="poster" src="${escapeHtml(t.poster)}" alt="${escapeHtml(t.title)}" loading="lazy" onerror="this.src='https://placehold.co/400x600/2a2234/f5efe6?text='+encodeURIComponent(this.alt)">
       <b>${escapeHtml(t.title)}</b>
       <span>${t.year||''} ${(t.genres||[])[0]||''}</span>
     </button>`).join('');
-  $("moviesCount").textContent = `${list.length} film gösteriliyor${list.length>movieLimit ? ` · ${movieLimit} tanesi görünüyor` : ''}`;
-  $("moviesMore").style.display = list.length > movieLimit ? "block" : "none";
+}
+async function renderMovies(reset){
+  if(reset){ movieOffset = 0; movieItems = []; }
+  if($("movieSearchInput")) movieQuery = $("movieSearchInput").value || "";
+  renderMovieChips();
+  const grid = $("movieGrid");
+  if(!grid) return;
+
+  if(!sb){
+    // Supabase yoksa yerel katalog
+    const q = movieQuery.trim().toLowerCase();
+    const list = CATALOG.filter(t => {
+      if(movieGenre !== "Tümü" && !(t.genres||[]).includes(movieGenre)) return false;
+      if(q && !(t.title||"").toLowerCase().includes(q)) return false;
+      return true;
+    });
+    movieTotal = list.length;
+    movieItems = list.slice(0, movieOffset + MOVIE_PAGE);
+    renderMovieCards(movieItems);
+    $("moviesCount").textContent = `${movieTotal} film · ${movieItems.length} gösteriliyor`;
+    $("moviesMore").style.display = movieItems.length < movieTotal ? "block" : "none";
+    return;
+  }
+
+  const req = ++movieReqId;
+  grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="spinner"></div><b>Filmler yükleniyor...</b></div>`;
+  try{
+    let query = sb.from('titles').select('*', { count:'exact' })
+      .eq('media_type','movie')
+      .order('num_votes', { ascending:false })
+      .range(movieOffset, movieOffset + MOVIE_PAGE - 1);
+    if(movieQuery.trim()) query = query.ilike('title', `%${movieQuery.trim()}%`);
+    if(movieGenre !== "Tümü") query = query.contains('genres', [movieGenre]);
+    const { data, error, count } = await query;
+    if(req !== movieReqId) return;
+    if(error) throw error;
+    movieTotal = count || 0;
+    const locals = (data||[]).map(dbTitleToLocal);
+    movieItems = reset ? locals : movieItems.concat(locals);
+    renderMovieCards(movieItems);
+    $("moviesCount").textContent = `${movieTotal} film · ${movieItems.length} gösteriliyor`;
+    $("moviesMore").style.display = movieItems.length < movieTotal ? "block" : "none";
+  }catch(e){
+    console.error(e);
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Filmler alınamadı</b>${escapeHtml(e.message||e)}</div>`;
+    $("moviesCount").textContent = "";
+    $("moviesMore").style.display = "none";
+  }
 }
 function showMoreMovies(){
-  movieLimit += 18;
-  renderMovies();
+  movieOffset += MOVIE_PAGE;
+  renderMovies(false);
 }
 
 /* -------------------- HOME -------------------- */
@@ -2056,23 +2088,40 @@ function setSearchType(t, btn){
 function handleSearchInput(){
   renderSearchResults($("searchInput").value);
 }
-function renderSearchResults(q){
-  q = (q||"").trim().toLowerCase();
-  let items = CATALOG.filter(t => {
-    if(searchType !== "all" && t.type !== searchType) return false;
-    if(!q) return true;
-    return (t.title+" "+t.director+" "+t.genres.join(" ")).toLowerCase().includes(q);
-  }).slice(0,10);
+let searchReqId = 0;
+async function renderSearchResults(q){
+  q = (q||"").trim();
+  const wrap = $("searchResults");
+  if(!wrap) return;
+  const req = ++searchReqId;
+
+  let items = [];
+  if(sb){
+    try{
+      let query = sb.from('titles').select('*').eq('media_type','movie')
+        .order('num_votes', { ascending:false }).limit(12);
+      if(q) query = query.ilike('title', `%${q}%`);
+      const { data, error } = await query;
+      if(error) throw error;
+      items = (data||[]).map(dbTitleToLocal);
+    }catch(e){ console.warn('search error', e); }
+  }
+  if(req !== searchReqId) return;
+  if(!items.length){
+    const lq = q.toLowerCase();
+    items = CATALOG.filter(t => !lq || (t.title||"").toLowerCase().includes(lq)).slice(0,12);
+  }
+  if(searchType !== "all") items = items.filter(t => t.type === searchType);
 
   const loggedIds = new Set(state.logs.map(l=>l.titleId));
-  $("searchResults").innerHTML = items.map(t => {
+  wrap.innerHTML = items.map(t => {
     const logged = loggedIds.has(t.id);
     return `
       <div class="res">
-        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy" onerror="this.src='https://placehold.co/400x600/2a2234/f5efe6?text='+encodeURIComponent(this.alt)">
         <div class="res-t">
           <strong>${escapeHtml(t.title)}</strong>
-          <span>${t.year} · ${t.type==='tv'?'Dizi':'Film'} · ${escapeHtml(t.director)}</span>
+          <span>${t.year||''} · ${t.type==='tv'?'Dizi':'Film'} · ${escapeHtml(t.director||'')}</span>
         </div>
         ${logged
           ? `<span class="done"><svg class="ic"><use href="#i-check"/></svg>Kayıtlı</span>`
