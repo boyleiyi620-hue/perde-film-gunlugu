@@ -1,0 +1,2981 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141018">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>perde — film günlüğü</title>
+<meta name="description" content="perde: Film ve dizi günlüğün. İzlediklerini kaydet, puanla, arkadaşlarınla birlikte izle.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&display=swap" rel="stylesheet">
+<!--
+####################################################################
+# PERDE — SUNUCU / SUPABASE KURULUM REHBERİ (TAMAMI)
+####################################################################
+#
+# Bu dosya tek bir HTML (CSS+JS) olarak çalışan "perde" uygulamasıdır.
+# Aşağıda sunucu tarafının Supabase ile nasıl kurulacağı, hangi SQL
+# kodlarının çalıştırılacağı, hangi ayarların yapılacağı ADIM ADIM
+# yazılmıştır. Uygulama şu an localStorage ile çalışır; Supabase
+# bölümündeki yorumları açıp SUPABASE_URL / SUPABASE_ANON_KEY
+# değerlerini girerek gerçek sunucuya bağlayabilirsiniz.
+#
+# ---------------------------------------------------------------
+# 1) SUPABASE PROJESİ OLUŞTURMA
+# ---------------------------------------------------------------
+# 1. https://supabase.com adresine gir, "New project" oluştur.
+# 2. Project name: perde
+# 3. Database password: güçlü bir şifre belirle (sakla).
+# 4. Region: Europe (Frankfurt) eu-central-1 (Türkiye'ye yakın).
+# 5. Proje oluştuktan sonra:
+#    - Project Settings > API bölümünden:
+#      - Project URL  -> SUPABASE_URL
+#      - anon public key -> SUPABASE_ANON_KEY  (frontend'de kullanılır)
+#      - service_role key -> SADECE sunucu/edge function'da, ASLA frontend'e koyma
+#
+# ---------------------------------------------------------------
+# 2) AUTH (KİMLİK DOĞRULAMA) AYARLARI
+# ---------------------------------------------------------------
+# Authentication > Providers:
+#   - Email: Enabled (Email + Password açık)
+#   - Email Confirmations: istersen aç (önerilir)
+#   - Magic Link: opsiyonel, açılabilir
+#   - Google OAuth (opsiyonel): Google Cloud Console'dan client id/secret al,
+#     Redirect URL: https://<PROJECT_REF>.supabase.co/auth/v1/callback
+#
+# Authentication > URL Configuration:
+#   - Site URL: https://senin-alanin.com  (veya localhost geliştirme için http://localhost:5500)
+#   - Redirect URLs: http://localhost:5500, https://senin-alanin.com
+#
+# ---------------------------------------------------------------
+# 3) VERİTABANI ŞEMASI (SQL Editor'de çalıştır)
+# ---------------------------------------------------------------
+# Aşağıdaki SQL bloğunu Supabase Dashboard > SQL Editor > New query
+# alanına yapıştırıp RUN de.
+#
+# -- ============ UZANTILAR ============
+# create extension if not exists "uuid-ossp";
+#
+# -- ============ PROFİLLER ============
+# -- auth.users tablosuna bağlı public profil tablosu
+# create table public.profiles (
+#   id uuid primary key references auth.users(id) on delete cascade,
+#   username text unique,
+#   display_name text,
+#   bio text default '',
+#   avatar_url text,
+#   cover_url text,
+#   favorite_genres text[] default '{}',
+#   created_at timestamptz default now(),
+#   updated_at timestamptz default now()
+# );
+#
+# -- Yeni kullanıcı kaydolunca otomatik profil oluştur
+# create or replace function public.handle_new_user()
+# returns trigger as $$
+# begin
+#   insert into public.profiles (id, username, display_name, avatar_url)
+#   values (
+#     new.id,
+#     coalesce(new.raw_user_meta_data->>'username', split_part(new.email,'@',1)),
+#     coalesce(new.raw_user_meta_data->>'display_name', split_part(new.email,'@',1)),
+#     new.raw_user_meta_data->>'avatar_url'
+#   );
+#   return new;
+# end;
+# $$ language plpgsql security definer;
+#
+# create trigger on_auth_user_created
+#   after insert on auth.users
+#   for each row execute procedure public.handle_new_user();
+#
+# -- ============ FİLMLER / DİZİLER (KATALOG ÖNBELLEĞİ) ============
+# -- TMDB gibi bir kaynaktan gelen başlıkları önbelleğe alırız.
+# create table public.titles (
+#   id bigint generated always as identity primary key,
+#   tmdb_id integer not null,
+#   media_type text not null check (media_type in ('movie','tv')),
+#   title text not null,
+#   original_title text,
+#   year integer,
+#   poster_url text,
+#   backdrop_url text,
+#   overview text,
+#   genres text[] default '{}',
+#   runtime_min integer,
+#   created_at timestamptz default now(),
+#   unique(tmdb_id, media_type)
+# );
+#
+# -- ============ KÜTÜPHANE / İZLEME KAYDI (LOG) ============
+# -- Kullanıcının izlediği, puanladığı, yorumladığı her kayıt.
+# create table public.logs (
+#   id uuid primary key default uuid_generate_v4(),
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   title_id bigint not null references public.titles(id) on delete cascade,
+#   status text not null default 'watched' check (status in ('watched','watching','dropped')),
+#   rating numeric(2,1) check (rating >= 0 and rating <= 5), -- 0.5 adımlı, 5 üzerinden
+#   review text default '',
+#   watched_on date default current_date,
+#   liked boolean default false,
+#   rewatch boolean default false,
+#   created_at timestamptz default now(),
+#   updated_at timestamptz default now()
+# );
+# create index logs_user_id_idx on public.logs(user_id);
+# create index logs_title_id_idx on public.logs(title_id);
+# create index logs_watched_on_idx on public.logs(watched_on desc);
+#
+# -- ============ İZLEME LİSTESİ (WATCHLIST) ============
+# create table public.watchlist (
+#   id uuid primary key default uuid_generate_v4(),
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   title_id bigint not null references public.titles(id) on delete cascade,
+#   added_at timestamptz default now(),
+#   unique(user_id, title_id)
+# );
+#
+# -- ============ RAFLAR (ÖZEL LİSTELER) ============
+# create table public.shelves (
+#   id uuid primary key default uuid_generate_v4(),
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   name text not null,
+#   description text default '',
+#   is_public boolean default true,
+#   cover_url text,
+#   sort_order integer default 0,
+#   created_at timestamptz default now()
+# );
+#
+# create table public.shelf_items (
+#   id uuid primary key default uuid_generate_v4(),
+#   shelf_id uuid not null references public.shelves(id) on delete cascade,
+#   title_id bigint not null references public.titles(id) on delete cascade,
+#   note text default '',
+#   position integer default 0,
+#   added_at timestamptz default now(),
+#   unique(shelf_id, title_id)
+# );
+#
+# -- ============ ARKADAŞLIK ============
+# create table public.friendships (
+#   id uuid primary key default uuid_generate_v4(),
+#   requester_id uuid not null references public.profiles(id) on delete cascade,
+#   addressee_id uuid not null references public.profiles(id) on delete cascade,
+#   status text not null default 'pending' check (status in ('pending','accepted','blocked')),
+#   created_at timestamptz default now(),
+#   unique(requester_id, addressee_id),
+#   check (requester_id <> addressee_id)
+# );
+# create index friendships_addressee_idx on public.friendships(addressee_id);
+#
+# -- ============ BİRLİKTE: ORTAK LİSTELER ============
+# create table public.shared_lists (
+#   id uuid primary key default uuid_generate_v4(),
+#   owner_id uuid not null references public.profiles(id) on delete cascade,
+#   name text not null,
+#   description text default '',
+#   created_at timestamptz default now()
+# );
+#
+# create table public.shared_list_members (
+#   list_id uuid not null references public.shared_lists(id) on delete cascade,
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   role text not null default 'member' check (role in ('owner','member')),
+#   joined_at timestamptz default now(),
+#   primary key (list_id, user_id)
+# );
+#
+# create table public.shared_list_items (
+#   id uuid primary key default uuid_generate_v4(),
+#   list_id uuid not null references public.shared_lists(id) on delete cascade,
+#   title_id bigint not null references public.titles(id) on delete cascade,
+#   added_by uuid references public.profiles(id),
+#   planned_for date, -- "bu cuma" gibi planlanan gün
+#   note text default '',
+#   position integer default 0,
+#   created_at timestamptz default now(),
+#   unique(list_id, title_id)
+# );
+#
+# create table public.shared_list_votes (
+#   item_id uuid not null references public.shared_list_items(id) on delete cascade,
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   value smallint not null check (value in (-1, 1)), -- 1 = oy ver, -1 = karşı (opsiyonel)
+#   created_at timestamptz default now(),
+#   primary key (item_id, user_id)
+# );
+#
+# -- ============ BİLDİRİMLER ============
+# create table public.notifications (
+#   id uuid primary key default uuid_generate_v4(),
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   type text not null, -- 'friend_request','friend_accept','list_invite','list_vote','comment','system'
+#   actor_id uuid references public.profiles(id) on delete set null,
+#   payload jsonb default '{}',
+#   read boolean default false,
+#   created_at timestamptz default now()
+# );
+# create index notifications_user_idx on public.notifications(user_id, created_at desc);
+#
+# -- ============ ROZETLER ============
+# create table public.badges (
+#   id text primary key, -- örn: 'first_log', 'noir_lover', '50_films'
+#   name text not null,
+#   description text,
+#   icon text -- emoji veya icon adı
+# );
+#
+# create table public.user_badges (
+#   user_id uuid not null references public.profiles(id) on delete cascade,
+#   badge_id text not null references public.badges(id) on delete cascade,
+#   earned_at timestamptz default now(),
+#   primary key (user_id, badge_id)
+# );
+#
+# -- Örnek rozet verileri:
+# insert into public.badges (id, name, description, icon) values
+#   ('first_log', 'İlk Kayıt', 'İlk filmini günlüğüne ekledin', '🎬'),
+#   ('ten_reviews', 'Eleştirmen', '10 yorum yazdın', '✍️'),
+#   ('fifty_films', 'Sinefil', '50 film izledin', '🏆'),
+#   ('noir_lover', 'Gece Kuşu', '10 kara film izledin', '🌙'),
+#   ('social', 'Sosyal', '5 arkadaş ekledin', '🤝'),
+#   ('streak_7', '7 Gün', '7 gün üst üste kayıt yaptın', '🔥');
+#
+# -- ============ GÜNCELLEME ZAMANI TETİKLEYİCİSİ ============
+# create or replace function public.touch_updated_at()
+# returns trigger as $$
+# begin
+#   new.updated_at = now();
+#   return new;
+# end;
+# $$ language plpgsql;
+#
+# create trigger profiles_updated_at before update on public.profiles
+#   for each row execute procedure public.touch_updated_at();
+# create trigger logs_updated_at before update on public.logs
+#   for each row execute procedure public.touch_updated_at();
+#
+# ---------------------------------------------------------------
+# 4) ROW LEVEL SECURITY (RLS) — ZORUNLU
+# ---------------------------------------------------------------
+# -- Tüm tablolarda RLS'yi aç:
+# alter table public.profiles enable row level security;
+# alter table public.titles enable row level security;
+# alter table public.logs enable row level security;
+# alter table public.watchlist enable row level security;
+# alter table public.shelves enable row level security;
+# alter table public.shelf_items enable row level security;
+# alter table public.friendships enable row level security;
+# alter table public.shared_lists enable row level security;
+# alter table public.shared_list_members enable row level security;
+# alter table public.shared_list_items enable row level security;
+# alter table public.shared_list_votes enable row level security;
+# alter table public.notifications enable row level security;
+# alter table public.badges enable row level security;
+# alter table public.user_badges enable row level security;
+#
+# -- PROFİLLER: herkes okuyabilir, sadece sahibi güncelleyebilir
+# create policy "profiles_select" on public.profiles for select using (true);
+# create policy "profiles_update" on public.profiles for update using (auth.uid() = id);
+# create policy "profiles_insert" on public.profiles for insert with check (auth.uid() = id);
+#
+# -- TITLES (katalog): herkes okuyabilir, giriş yapmış kullanıcı ekleyebilir (önbellek)
+# create policy "titles_select" on public.titles for select using (true);
+# create policy "titles_insert" on public.titles for insert to authenticated with check (true);
+#
+# -- LOGS: sahibi yazabilir; herkese açık profilde okunabilir (basit MVP)
+# create policy "logs_select" on public.logs for select using (true);
+# create policy "logs_insert" on public.logs for insert with check (auth.uid() = user_id);
+# create policy "logs_update" on public.logs for update using (auth.uid() = user_id);
+# create policy "logs_delete" on public.logs for delete using (auth.uid() = user_id);
+#
+# -- WATCHLIST: sadece sahibi görür/yazar
+# create policy "watchlist_select" on public.watchlist for select using (auth.uid() = user_id);
+# create policy "watchlist_insert" on public.watchlist for insert with check (auth.uid() = user_id);
+# create policy "watchlist_delete" on public.watchlist for delete using (auth.uid() = user_id);
+#
+# -- SHELVES: public olanlar herkesçe okunur, sahibi yönetir
+# create policy "shelves_select" on public.shelves for select using (is_public or auth.uid() = user_id);
+# create policy "shelves_insert" on public.shelves for insert with check (auth.uid() = user_id);
+# create policy "shelves_update" on public.shelves for update using (auth.uid() = user_id);
+# create policy "shelves_delete" on public.shelves for delete using (auth.uid() = user_id);
+#
+# -- SHELF ITEMS: raf sahibi yönetir, raf public ise okunur
+# create policy "shelf_items_select" on public.shelf_items for select using (
+#   exists (select 1 from public.shelves s where s.id = shelf_id and (s.is_public or s.user_id = auth.uid()))
+# );
+# create policy "shelf_items_insert" on public.shelf_items for insert with check (
+#   exists (select 1 from public.shelves s where s.id = shelf_id and s.user_id = auth.uid())
+# );
+# create policy "shelf_items_delete" on public.shelf_items for delete using (
+#   exists (select 1 from public.shelves s where s.id = shelf_id and s.user_id = auth.uid())
+# );
+#
+# -- FRIENDSHIPS: taraflar görebilir/yönetebilir
+# create policy "friendships_select" on public.friendships for select
+#   using (auth.uid() = requester_id or auth.uid() = addressee_id);
+# create policy "friendships_insert" on public.friendships for insert
+#   with check (auth.uid() = requester_id);
+# create policy "friendships_update" on public.friendships for update
+#   using (auth.uid() = requester_id or auth.uid() = addressee_id);
+# create policy "friendships_delete" on public.friendships for delete
+#   using (auth.uid() = requester_id or auth.uid() = addressee_id);
+#
+# -- SHARED LISTS: üyeler okuyabilir, sahibi yönetir
+# create policy "shared_lists_select" on public.shared_lists for select using (
+#   owner_id = auth.uid() or exists (
+#     select 1 from public.shared_list_members m where m.list_id = id and m.user_id = auth.uid()
+#   )
+# );
+# create policy "shared_lists_insert" on public.shared_lists for insert with check (auth.uid() = owner_id);
+# create policy "shared_lists_update" on public.shared_lists for update using (auth.uid() = owner_id);
+# create policy "shared_lists_delete" on public.shared_lists for delete using (auth.uid() = owner_id);
+#
+# -- SHARED LIST MEMBERS: liste üyeleri görür, sahibi ekler/çıkarır
+# create policy "sl_members_select" on public.shared_list_members for select using (
+#   exists (select 1 from public.shared_list_members m where m.list_id = list_id and m.user_id = auth.uid())
+# );
+# create policy "sl_members_insert" on public.shared_list_members for insert with check (
+#   exists (select 1 from public.shared_lists l where l.id = list_id and l.owner_id = auth.uid())
+#   or user_id = auth.uid() -- kendi katılımı (davet kabul)
+# );
+# create policy "sl_members_delete" on public.shared_list_members for delete using (
+#   exists (select 1 from public.shared_lists l where l.id = list_id and l.owner_id = auth.uid())
+#   or user_id = auth.uid()
+# );
+#
+# -- SHARED LIST ITEMS & VOTES: üyeler okuyup yazabilir
+# create policy "sl_items_select" on public.shared_list_items for select using (
+#   exists (select 1 from public.shared_list_members m where m.list_id = list_id and m.user_id = auth.uid())
+# );
+# create policy "sl_items_insert" on public.shared_list_items for insert with check (
+#   exists (select 1 from public.shared_list_members m where m.list_id = list_id and m.user_id = auth.uid())
+# );
+# create policy "sl_items_update" on public.shared_list_items for update using (
+#   exists (select 1 from public.shared_list_members m where m.list_id = list_id and m.user_id = auth.uid())
+# );
+# create policy "sl_items_delete" on public.shared_list_items for delete using (
+#   exists (select 1 from public.shared_list_members m where m.list_id = list_id and m.user_id = auth.uid())
+# );
+#
+# create policy "sl_votes_select" on public.shared_list_votes for select using (
+#   exists (select 1 from public.shared_list_items i join public.shared_list_members m on m.list_id = i.list_id
+#           where i.id = item_id and m.user_id = auth.uid())
+# );
+# create policy "sl_votes_insert" on public.shared_list_votes for insert with check (auth.uid() = user_id);
+# create policy "sl_votes_delete" on public.shared_list_votes for delete using (auth.uid() = user_id);
+#
+# -- NOTIFICATIONS: sadece sahibi
+# create policy "notif_select" on public.notifications for select using (auth.uid() = user_id);
+# create policy "notif_update" on public.notifications for update using (auth.uid() = user_id);
+# -- insert'i genelde service_role / edge function yapar; istersen:
+# create policy "notif_insert" on public.notifications for insert with check (true);
+#
+# -- BADGES: herkes okuyabilir
+# create policy "badges_select" on public.badges for select using (true);
+# create policy "user_badges_select" on public.user_badges for select using (true);
+# create policy "user_badges_insert" on public.user_badges for insert with check (auth.uid() = user_id);
+#
+# ---------------------------------------------------------------
+# 5) STORAGE (DOSYA YÜKLEME) — AVATAR & KAPAK
+# ---------------------------------------------------------------
+# Supabase Dashboard > Storage > New bucket:
+#   - "avatars"  (public bucket: ON)  -> profil fotoğrafları
+#   - "covers"   (public bucket: ON)  -> kapak görselleri
+#
+# Storage Policies (her iki bucket için de):
+#   - SELECT: herkese açık (public bucket zaten verir)
+#   - INSERT: authenticated kullanıcılar sadece kendi klasörüne yükleyebilsin
+#   - UPDATE/DELETE: sadece sahibi
+#
+# Örnek policy (avatars bucket, SQL ile):
+# -- Storage policies UI'dan da yapılabilir. SQL örneği:
+# -- (storage.objects için)
+# create policy "avatar_read" on storage.objects for select using (bucket_id = 'avatars');
+# create policy "avatar_insert" on storage.objects for insert to authenticated
+#   with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+# create policy "avatar_update" on storage.objects for update to authenticated
+#   using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+# create policy "avatar_delete" on storage.objects for delete to authenticated
+#   using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+#
+# JS tarafında yükleme örneği:
+#   const file = input.files[0];
+#   const path = `${user.id}/avatar.png`;
+#   const { error } = await supabase.storage.from('avatars').upload(path, file, { upsert: true });
+#   const { data } = supabase.storage.from('avatars').getPublicUrl(path);
+#   await supabase.from('profiles').update({ avatar_url: data.publicUrl }).eq('id', user.id);
+#
+# ---------------------------------------------------------------
+# 6) EDGE FUNCTIONS (SUNUCU TARAFI İŞ MANTIĞI) — OPSİYONEL AMA ÖNERİLİR
+# ---------------------------------------------------------------
+# Supabase CLI kurulumu:
+#   npm i -g supabase
+#   supabase login
+#   supabase init
+#   supabase link --project-ref <PROJECT_REF>
+#
+# Örnek 1: Arkadaş isteği kabul edilince bildirim oluştur
+#   supabase functions new on-friend-accepted
+#
+#   # supabase/functions/on-friend-accepted/index.ts
+#   import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
+#   import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+#   serve(async (req) => {
+#     const payload = await req.json(); // Database webhook payload
+#     const record = payload.record;
+#     if (record.status === 'accepted') {
+#       const admin = createClient(
+#         Deno.env.get('SUPABASE_URL')!,
+#         Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+#       );
+#       await admin.from('notifications').insert({
+#         user_id: record.requester_id,
+#         type: 'friend_accept',
+#         actor_id: record.addressee_id,
+#         payload: { friendship_id: record.id }
+#       });
+#     }
+#     return new Response('ok', { status: 200 });
+#   });
+#
+#   Deploy:
+#   supabase functions deploy on-friend-accepted
+#
+#   Sonra Dashboard > Database > Webhooks'tan:
+#   - Table: friendships, Events: UPDATE, HTTP: edge function URL
+#
+# Örnek 2: TMDB araması için proxy (API anahtarını gizlemek için)
+#   supabase functions new tmdb-search
+#
+#   # supabase/functions/tmdb-search/index.ts
+#   import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
+#   serve(async (req) => {
+#     const { q } = await req.json();
+#     const key = Deno.env.get('TMDB_API_KEY');
+#     const r = await fetch(`https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(q)}&language=tr-TR&api_key=${key}`);
+#     const data = await r.json();
+#     return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' }});
+#   });
+#
+#   Secret ekle:
+#   supabase secrets set TMDB_API_KEY=senin_tmdb_anahtarin
+#   supabase functions deploy tmdb-search
+#
+# ---------------------------------------------------------------
+# 7) FRONTEND'DE SUPABASE BAĞLANTISI (BU DOSYADA)
+# ---------------------------------------------------------------
+# Bu dosyanın JS bölümünde şu sabitleri doldur:
+#
+#   const SUPABASE_URL = "https://<PROJECT_REF>.supabase.co";
+#   const SUPABASE_ANON_KEY = "<ANON_PUBLIC_KEY>";
+#   const USE_SUPABASE = true; // localStorage yerine Supabase kullan
+#
+# Supabase JS istemcisi CDN'den yüklenir (aşağıda yorumlu):
+#   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+#   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+#
+# Örnek kullanımlar (JS içinde de yorumlu olarak gösterilmiştir):
+#
+#   # Giriş yap
+#   const { data, error } = await sb.auth.signInWithPassword({ email, password });
+#
+#   # Kayıt ol
+#   const { data, error } = await sb.auth.signUp({ email, password, options: { data: { display_name } } });
+#
+#   # Oturum dinle
+#   sb.auth.onAuthStateChange((event, session) => { ... });
+#
+#   # Profil oku
+#   const { data } = await sb.from('profiles').select('*').eq('id', user.id).single();
+#
+#   # Log ekle
+#   await sb.from('logs').insert({ user_id: user.id, title_id, rating, review, watched_on });
+#
+#   # Kütüphaneyi çek (ilişkili başlıkla)
+#   const { data } = await sb.from('logs')
+#     .select('*, titles(*)')
+#     .eq('user_id', user.id)
+#     .order('watched_on', { ascending: false });
+#
+#   # Arkadaş akışı (son loglar)
+#   const { data } = await sb.from('logs')
+#     .select('*, titles(*), profiles(display_name, avatar_url)')
+#     .in('user_id', friendIds)
+#     .order('created_at', { ascending: false })
+#     .limit(20);
+#
+#   # Gerçek zamanlı (Realtime) — yeni bildirim gelince
+#   sb.channel('notifs')
+#     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${user.id}` },
+#       payload => showNotification(payload.new))
+#     .subscribe();
+#
+# ---------------------------------------------------------------
+# 8) LOKAL GELİŞTİRME / DEPLOY
+# ---------------------------------------------------------------
+# Lokal:
+#   - Bu HTML dosyasını doğrudan tarayıcıda açabilir veya:
+#   - npx serve .  (basit statik sunucu)
+#
+# Deploy seçenekleri (statik site yeterli):
+#   - Vercel:  vercel deploy  (klasördeki index.html)
+#   - Netlify: drag & drop veya netlify deploy
+#   - Supabase Storage/Hosting değil; statik hosting + Supabase backend.
+#
+# PWA için (ileride):
+#   - manifest.webmanifest ekle (name, icons, theme_color, display:standalone)
+#   - service-worker.js ekle (cache-first app shell, network-first API)
+#   - Bu dosyada PWA meta etiketleri hazırdır.
+#
+# ---------------------------------------------------------------
+# 9) GÜVENLİK NOTLARI
+# ---------------------------------------------------------------
+# - ANON KEY frontend'de olabilir (RLS korur). SERVICE_ROLE KEY ASLA frontend'e konmaz.
+# - RLS her tabloda açık olmalı; policy yazmadan tablo açma.
+# - Kullanıcı girdilerini (review, bio) render ederken XSS'e dikkat et (bu app textContent kullanır).
+# - TMDB API key'i frontend'e koyma; edge function proxy kullan.
+#
+####################################################################
+-->
+<style>
+:root{
+  --ground:#141018;
+  --ground-2:#100D15;
+  --surface:#1E1826;
+  --raised:#2A2234;
+  --ink:#F5EFE6;
+  --muted:#A99FB4;
+  --line:rgba(245,239,230,.13);
+  --accent:#E8573F;
+  --accent-ink:#171017;
+  --star:#F2C268;
+  --display:"Bricolage Grotesque","Trebuchet MS",system-ui,sans-serif;
+  --body:"DM Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --ease:cubic-bezier(.16,1,.3,1);
+  --radius:18px;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 15px/1.55 var(--body);-webkit-font-smoothing:antialiased;min-height:100dvh;overflow-x:hidden}
+img{max-width:100%;display:block}
+a{color:inherit}
+button{font:inherit;color:inherit;cursor:pointer}
+input,textarea,select{font:inherit;color:inherit}
+h1,h2,h3,h4,p{margin:0}
+ul,ol{margin:0;padding:0;list-style:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.ic.fill{fill:currentColor;stroke:none}
+
+/* Layout */
+.app{max-width:1120px;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column;position:relative}
+@media(min-width:900px){
+  .app{flex-direction:row;gap:0}
+  .sidebar{display:flex !important}
+  .tabbar{display:none !important}
+  .main{flex:1;min-width:0;border-left:1px solid var(--line);border-right:1px solid var(--line);max-width:760px}
+  .main-pad{padding-bottom:40px !important}
+}
+
+/* Sidebar (desktop) */
+.sidebar{display:none;width:240px;flex:none;flex-direction:column;padding:28px 20px;position:sticky;top:0;height:100dvh}
+.brand{font:700 2rem/1 var(--display);letter-spacing:-.045em;text-decoration:none;display:inline-flex;align-items:baseline;margin-bottom:28px;padding:0 10px}
+.brand .dot{color:var(--accent)}
+.side-nav{display:flex;flex-direction:column;gap:4px}
+.side-nav button{display:flex;align-items:center;gap:12px;padding:12px 14px;border:0;background:none;border-radius:14px;color:var(--muted);font-size:.98rem;text-align:left;width:100%}
+.side-nav button:hover{background:rgba(245,239,230,.05);color:var(--ink)}
+.side-nav button.active{background:rgba(232,87,63,.12);color:var(--accent);font-weight:600}
+.side-nav .ic{width:22px;height:22px}
+.side-spacer{flex:1}
+.side-user{display:flex;align-items:center;gap:10px;padding:12px 10px;border-top:1px solid var(--line);margin-top:16px;color:var(--muted);font-size:.9rem}
+.side-user b{color:var(--ink);display:block;font-weight:600}
+
+/* Main */
+.main{flex:1;min-width:0;position:relative}
+.main-pad{padding:0 18px 96px}
+.topbar{position:sticky;top:0;z-index:30;background:rgba(20,16,24,.88);backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:60px}
+.topbar .page-title{font:600 1.55rem/1.1 var(--display);letter-spacing:-.035em;display:flex;align-items:baseline;gap:8px}
+.topbar .page-title .wordmark{font:700 1.7rem/1 var(--display);letter-spacing:-.045em}
+.topbar .page-title .wordmark .dot{color:var(--accent)}
+.topbar-actions{display:flex;align-items:center;gap:8px}
+.iconbtn{position:relative;width:40px;height:40px;border-radius:50%;border:1px solid rgba(245,239,230,.16);background:rgba(30,24,38,.7);display:grid;place-items:center;color:var(--ink);flex:none;padding:0}
+.iconbtn:hover{border-color:rgba(245,239,230,.35)}
+.iconbtn .ic{width:19px;height:19px}
+.iconbtn .dot-badge{position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;background:var(--accent);border:2px solid #141018}
+.iconbtn.ghost{background:none;border-color:transparent}
+
+/* Tabbar (mobile) */
+.tabbar{position:fixed;bottom:0;left:0;right:0;z-index:40;display:grid;grid-template-columns:repeat(4,1fr);padding:8px 8px calc(10px + env(safe-area-inset-bottom));background:rgba(15,12,20,.96);backdrop-filter:blur(14px);border-top:1px solid rgba(245,239,230,.09)}
+.tabbar button{background:none;border:0;color:#8E859B;display:flex;flex-direction:column;align-items:center;gap:4px;font:500 11px/1 var(--body);padding:8px 0 4px}
+.tabbar button .ic{width:22px;height:22px}
+.tabbar button.active{color:var(--accent)}
+
+/* Buttons & chips */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 20px;border-radius:12px;font:600 .92rem/1 var(--body);border:1px solid transparent;white-space:nowrap;transition:all .15s var(--ease)}
+.btn.pri{background:var(--accent);color:var(--accent-ink)}
+.btn.pri:hover{background:#f0644c}
+.btn.ghost{background:none;border-color:rgba(245,239,230,.24);color:var(--ink)}
+.btn.ghost:hover{border-color:rgba(245,239,230,.5)}
+.btn.sm{height:36px;padding:0 14px;font-size:.82rem;border-radius:10px}
+.btn.xs{height:30px;padding:0 10px;font-size:.76rem;border-radius:9px}
+.btn.block{width:100%}
+.btn:disabled{opacity:.5;cursor:default}
+.btn .ic{width:16px;height:16px}
+
+.chip{height:32px;padding:0 14px;border-radius:999px;border:1px solid rgba(245,239,230,.16);background:none;color:#CDC4D7;font:500 .82rem var(--body);white-space:nowrap}
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.chip-row{display:flex;gap:8px;flex-wrap:wrap}
+.link{background:none;border:0;color:var(--accent);font:600 .86rem var(--body);padding:4px 0}
+
+/* Generic */
+.meta{font-size:.8rem;color:var(--muted);line-height:1.4}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:24px 0 12px}
+.section-head h2{font:600 1.05rem/1.2 var(--display);letter-spacing:-.02em}
+.section-head:first-child{margin-top:18px}
+.card{background:var(--surface);border:1px solid rgba(245,239,230,.07);border-radius:var(--radius);padding:16px}
+.tag{display:inline-block;font:600 .68rem/1 var(--body);letter-spacing:.03em;color:var(--accent);background:rgba(232,87,63,.14);border-radius:6px;padding:5px 8px}
+.empty{padding:28px 18px;text-align:center;color:var(--muted);font-size:.92rem;border:1px dashed rgba(245,239,230,.18);border-radius:16px;background:rgba(30,24,38,.35)}
+.empty b{display:block;color:var(--ink);margin-bottom:4px;font-family:var(--display)}
+
+/* Avatars */
+.av{width:38px;height:38px;border-radius:50%;background:#2A2234;border:1px solid rgba(245,239,230,.14);display:grid;place-items:center;font:600 .82rem var(--display);color:var(--ink);flex:none;object-fit:cover}
+.av.sm{width:30px;height:30px;font-size:.7rem}
+.av.lg{width:72px;height:72px;font-size:1.3rem}
+.av.xl{width:88px;height:88px;font-size:1.6rem;border-width:2px}
+
+/* Stars */
+.stars{position:relative;display:inline-block;font-size:14px;letter-spacing:2px;line-height:1;white-space:nowrap;vertical-align:middle}
+.stars-bg{color:rgba(245,239,230,.18)}
+.stars-fg{position:absolute;left:0;top:0;overflow:hidden;white-space:nowrap;color:var(--star)}
+.stars.big{font-size:32px;letter-spacing:4px}
+.stars.mid{font-size:17px;letter-spacing:2px}
+
+/* Poster */
+.poster{display:block;width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;background:#2A2234}
+
+/* HOME */
+.greet{font:600 1.8rem/1.1 var(--display);letter-spacing:-.035em;margin-top:18px}
+.greet-sub{font-size:.9rem;color:var(--muted);margin:6px 0 18px}
+.hero-rec{display:flex;gap:16px;background:var(--surface);border:1px solid rgba(245,239,230,.07);border-radius:20px;padding:14px;margin-bottom:12px;align-items:stretch}
+.hero-rec .poster{width:120px;min-width:120px;height:180px;border-radius:10px}
+.hero-rec-txt{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0;padding:4px 0}
+.hero-rec-txt h3{font:600 1.45rem/1.1 var(--display);letter-spacing:-.025em;margin-top:2px}
+.hero-rec-txt .reason{font-size:.86rem;color:#CDC4D7;line-height:1.45}
+.rec-actions{display:flex;gap:8px;margin-top:auto;align-items:center;flex-wrap:wrap}
+.match{font:600 .82rem var(--display);color:var(--star);border:1px solid rgba(242,194,104,.35);border-radius:999px;padding:5px 10px;flex:none}
+
+.rec-row{display:flex;align-items:center;gap:14px;width:100%;background:none;border:0;border-top:1px solid rgba(245,239,230,.1);padding:12px 4px;text-align:left;color:inherit;cursor:pointer}
+.rec-row:hover{background:rgba(245,239,230,.02)}
+.rec-row .poster{width:52px;height:78px;flex:none}
+.rec-row-t{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.rec-row-t strong{font:600 1rem/1.2 var(--display);letter-spacing:-.015em}
+.rec-row-t .reason{font-size:.8rem;color:var(--muted)}
+
+.stats-card{display:flex;align-items:center;gap:20px;margin-top:6px}
+.ring{width:96px;height:96px;border-radius:50%;flex:none;background:conic-gradient(var(--accent) calc(var(--p,0)*1%), rgba(245,239,230,.1) 0);display:grid;place-items:center}
+.ring-in{width:76px;height:76px;border-radius:50%;background:var(--surface);display:grid;place-items:center;text-align:center;line-height:1}
+.ring-in b{font:600 1.5rem/1 var(--display);letter-spacing:-.02em;display:block}
+.ring-in small{font-size:.62rem;color:var(--muted);display:block;margin-top:3px}
+.stat-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px 18px;flex:1}
+.stat-grid b{font:600 1.25rem/1 var(--display);letter-spacing:-.02em;display:block}
+.stat-grid span{font-size:.75rem;color:var(--muted);display:block;margin-top:3px}
+
+.feed{display:grid}
+.feed-row{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid rgba(245,239,230,.08);font-size:.88rem;color:#CDC4D7;line-height:1.45}
+.feed-row p{flex:1;min-width:0}
+.feed-row b{color:var(--ink);font-weight:600}
+.feed-row .tm{color:#8E859B}
+.feed-row .poster{width:34px;height:51px;flex:none;border-radius:5px}
+
+/* LIBRARY */
+.add-pill{display:flex;align-items:center;gap:10px;width:100%;height:48px;padding:0 16px;border-radius:14px;border:1px dashed rgba(245,239,230,.26);background:rgba(30,24,38,.5);color:#CDC4D7;font:500 .9rem var(--body);cursor:pointer;text-align:left;margin:16px 0 14px}
+.add-pill:hover{border-color:rgba(245,239,230,.45);background:rgba(30,24,38,.8)}
+.add-pill .ic{color:var(--accent);width:18px;height:18px}
+.seg-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.seg{display:inline-flex;background:var(--surface);border:1px solid rgba(245,239,230,.08);border-radius:999px;padding:3px}
+.seg button{height:32px;padding:0 14px;border:0;border-radius:999px;background:none;color:var(--muted);font:500 .8rem var(--body);cursor:pointer;white-space:nowrap}
+.seg button.on{background:#2A2234;color:var(--ink);font-weight:600}
+.select-sort{background:none;border:0;color:var(--muted);font:500 .82rem var(--body);padding:6px 0}
+.entries{display:grid}
+.entry{display:flex;gap:14px;align-items:flex-start;width:100%;background:none;border:0;border-top:1px solid rgba(245,239,230,.09);padding:14px 0;text-align:left;color:inherit;cursor:pointer}
+.entry:hover{background:rgba(245,239,230,.015)}
+.entry .poster{width:64px;height:96px;flex:none}
+.entry-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding-top:2px}
+.entry-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.entry-top strong{font:600 1.05rem/1.2 var(--display);letter-spacing:-.015em}
+.entry-top .rt{font:600 .9rem var(--body);color:var(--star);flex:none}
+.entry-meta{font-size:.78rem;color:var(--muted)}
+.rv-q{font-size:.84rem;color:#CDC4D7;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* TOGETHER */
+.share-card{display:flex;align-items:center;gap:14px;width:100%;text-align:left;color:inherit;background:var(--surface);border:1px solid rgba(245,239,230,.08);border-radius:18px;padding:14px;margin-bottom:10px;cursor:pointer}
+.share-card:hover{border-color:rgba(245,239,230,.18)}
+.stack{position:relative;width:72px;height:96px;flex:none}
+.stack img{position:absolute;width:52px;height:78px;object-fit:cover;border-radius:7px;border:2px solid var(--surface);background:#333}
+.stack img:nth-child(1){left:0;top:0;z-index:3}
+.stack img:nth-child(2){left:10px;top:9px;z-index:2;opacity:.9}
+.stack img:nth-child(3){left:20px;top:18px;z-index:1;opacity:.75}
+.share-t{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.share-t strong{font:600 1.05rem/1.2 var(--display);letter-spacing:-.015em}
+.next-chip{display:inline-flex;align-items:center;gap:5px;font:500 .72rem var(--body);color:#F9EBD0;background:rgba(242,194,104,.12);border:1px solid rgba(242,194,104,.3);border-radius:7px;padding:5px 8px;line-height:1.2}
+.avs{display:flex;flex:none}
+.avs .av{margin-left:-8px;border:2px solid var(--surface)}
+.avs .av:first-child{margin-left:0}
+.share-row{display:flex;align-items:center;gap:12px;width:100%;background:none;border:0;border-top:1px solid rgba(245,239,230,.09);padding:13px 4px;color:inherit;text-align:left;cursor:pointer}
+.share-row strong{font:600 .92rem/1.2 var(--display);letter-spacing:-.01em;display:block}
+.share-row .meta{flex:1}
+.share-row .ic{width:18px;height:18px;color:#8E859B}
+
+.friend-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid rgba(245,239,230,.08)}
+.friend-row .f-info{flex:1;min-width:0}
+.friend-row .f-info b{display:block;font-size:.94rem}
+.friend-row .f-info span{display:block;font-size:.78rem;color:var(--muted)}
+
+/* PROFILE */
+.profile-hero{position:relative;margin:0 -18px}
+.cover{height:170px;background:linear-gradient(135deg,#5a2d3a 0%,#2d3a52 50%,#3a2d52 100%);background-size:cover;background-position:center;position:relative}
+.cover-edit{position:absolute;right:14px;bottom:14px}
+.profile-head{padding:0 18px;margin-top:-44px;position:relative}
+.profile-top{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.profile-id{margin-top:12px}
+.profile-id h2{font:700 1.7rem/1.1 var(--display);letter-spacing:-.03em}
+.profile-id .handle{color:var(--muted);font-size:.9rem;margin-top:2px}
+.profile-bio{margin-top:10px;color:#D9D1E2;font-size:.92rem;line-height:1.55;max-width:560px}
+.profile-stats{display:flex;gap:22px;margin:18px 0;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.profile-stats div b{display:block;font:600 1.2rem/1 var(--display)}
+.profile-stats div span{display:block;font-size:.74rem;color:var(--muted);margin-top:4px}
+.shelf-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.shelf-card{background:var(--surface);border:1px solid rgba(245,239,230,.07);border-radius:14px;padding:12px;cursor:pointer;text-align:left;color:inherit}
+.shelf-card:hover{border-color:rgba(245,239,230,.18)}
+.shelf-covers{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin-bottom:10px}
+.shelf-covers img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:4px;background:#333}
+.shelf-card b{display:block;font-size:.9rem;font-family:var(--display)}
+.shelf-card span{font-size:.74rem;color:var(--muted)}
+.badge-row{display:flex;gap:10px;flex-wrap:wrap}
+.badge{width:74px;text-align:center}
+.badge .b-icon{width:54px;height:54px;border-radius:16px;background:var(--surface);border:1px solid rgba(245,239,230,.1);display:grid;place-items:center;font-size:1.5rem;margin:0 auto 6px}
+.badge span{display:block;font-size:.68rem;color:var(--muted);line-height:1.3}
+.badge.locked{opacity:.45}
+.badge.locked .b-icon{filter:grayscale(1)}
+
+/* DETAIL */
+.detail-view{display:none}
+.detail-view.open{display:block}
+.detail-hero{position:relative;height:320px;margin:0 -18px;background:#1E1826}
+.detail-hero img{width:100%;height:100%;object-fit:cover;object-position:50% 25%}
+.detail-shade{position:absolute;inset:0;background:linear-gradient(to top,#141018 2%,rgba(20,16,24,.15) 45%,rgba(20,16,24,.35) 100%)}
+.detail-hero .back-btn{position:absolute;left:14px;top:14px;z-index:2}
+.detail-body{position:relative;margin:-36px -18px 0;background:var(--ground);border-radius:26px 26px 0 0;padding:22px 18px 30px}
+.detail-title{font:700 2rem/1.06 var(--display);letter-spacing:-.035em;margin:10px 0 6px}
+.score-row{display:flex;align-items:center;gap:14px;margin:16px 0 12px}
+.score{font:700 2.2rem/1 var(--display);letter-spacing:-.03em}
+.syn{font-size:.9rem;color:#CDC4D7;line-height:1.6;margin-bottom:16px;max-width:640px}
+.actions-row{display:flex;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.mini-review{display:flex;gap:10px;align-items:flex-start;padding:10px 0;font-size:.86rem;color:#CDC4D7;border-bottom:1px solid rgba(245,239,230,.08)}
+.mini-review b{color:var(--ink)}
+.mini-review .star-n{color:var(--star);font-weight:600;white-space:nowrap}
+.detail-poster-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+@media(max-width:600px){.detail-poster-row{grid-template-columns:repeat(3,1fr)}}
+.detail-poster-row figure{margin:0;cursor:pointer}
+.detail-poster-row figcaption{font:500 .74rem/1.3 var(--body);color:#CDC4D7;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* MODAL / SHEET */
+.modal-overlay{position:fixed;inset:0;background:rgba(9,7,12,.72);z-index:80;display:none;align-items:flex-end;justify-content:center;padding:0}
+.modal-overlay.open{display:flex}
+.sheet{width:min(640px,100%);max-height:92dvh;overflow:auto;background:#1E1826;border-radius:24px 24px 0 0;border-top:1px solid rgba(245,239,230,.14);padding:10px 18px calc(24px + env(safe-area-inset-bottom));box-shadow:0 -20px 60px rgba(0,0,0,.5);animation:sheetUp .28s var(--ease)}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:.6}to{transform:translateY(0);opacity:1}}
+.grab{width:40px;height:4px;border-radius:4px;background:rgba(245,239,230,.28);margin:4px auto 14px}
+.sheet-head{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.sheet-head .poster{width:44px;height:66px;flex:none;border-radius:6px}
+.sheet-head div{flex:1;min-width:0}
+.sheet-head strong{display:block;font:600 1.05rem/1.2 var(--display);letter-spacing:-.015em}
+.sheet-head .meta{margin-top:2px}
+.sheet-title{font:700 1.5rem/1.1 var(--display);letter-spacing:-.03em;margin-bottom:6px}
+.sheet-desc{color:var(--muted);font-size:.88rem;margin-bottom:16px;line-height:1.5}
+
+/* Forms */
+.field{margin-bottom:14px}
+.field label{display:block;font:600 .78rem var(--body);color:var(--muted);margin:0 0 6px;letter-spacing:.01em}
+.input, textarea.input, select.input{width:100%;border-radius:12px;border:1px solid rgba(245,239,230,.15);background:#16111D;color:var(--ink);font:400 .92rem/1.45 var(--body);padding:11px 13px;display:block}
+textarea.input{resize:vertical;min-height:90px}
+.input:focus{outline:2px solid var(--accent);outline-offset:0;border-color:transparent}
+.input-row{display:flex;gap:10px;align-items:center}
+.search-box{flex:1;display:flex;align-items:center;gap:10px;height:46px;border-radius:13px;border:1px solid rgba(245,239,230,.15);background:#16111D;padding:0 14px}
+.search-box:focus-within{border-color:rgba(232,87,63,.6)}
+.search-box input{flex:1;background:none;border:0;outline:none;color:var(--ink);font:400 .92rem var(--body);min-width:0}
+.search-box .ic{width:18px;height:18px;color:#A99FB4}
+.rate-picker{display:flex;align-items:center;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+.rate-val{font:700 1.5rem/1 var(--display);color:var(--star);letter-spacing:-.02em;min-width:42px}
+.star-pick{display:flex;gap:2px}
+.star-pick button{background:none;border:0;padding:2px;color:rgba(245,239,230,.22);font-size:1.8rem;line-height:1;cursor:pointer}
+.star-pick button.lit{color:var(--star)}
+.toggle-row{display:flex;align-items:center;justify-content:space-between;font-size:.9rem;color:#CDC4D7;margin-bottom:14px;gap:12px}
+.switch{width:44px;height:26px;border-radius:99px;background:#2A2234;border:1px solid rgba(245,239,230,.16);position:relative;padding:0;cursor:pointer;flex:none}
+.switch::after{content:"";position:absolute;left:3px;top:2.5px;width:18px;height:18px;border-radius:50%;background:#A99FB4;transition:all .15s}
+.switch.on{background:var(--accent);border-color:var(--accent)}
+.switch.on::after{left:20px;background:var(--accent-ink)}
+.char-count{display:block;text-align:right;font-size:.72rem;color:#8E859B;margin-top:4px}
+.sheet-foot{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+.sheet-foot .btn{flex:1}
+
+/* Search results */
+.results{display:grid;margin-top:10px}
+.res{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid rgba(245,239,230,.09)}
+.res .poster{width:46px;height:69px;flex:none}
+.res-t{flex:1;min-width:0}
+.res-t strong{display:block;font:600 .96rem/1.2 var(--display);letter-spacing:-.01em}
+.res-t span{font-size:.78rem;color:var(--muted)}
+.res .done{display:inline-flex;align-items:center;gap:5px;font:600 .76rem var(--body);color:#A99FB4;border:1px solid rgba(245,239,230,.14);border-radius:9px;padding:7px 10px}
+.res .done .ic{width:13px;height:13px}
+
+/* Notifications */
+.notif-row{display:flex;gap:12px;align-items:flex-start;padding:14px 0;border-bottom:1px solid rgba(245,239,230,.08)}
+.notif-row .n-body{flex:1;min-width:0}
+.notif-row .n-body p{font-size:.88rem;color:#D9D1E2;line-height:1.45}
+.notif-row .n-body b{color:var(--ink)}
+.notif-row .n-time{font-size:.74rem;color:#8E859B;margin-top:3px;display:block}
+.notif-row.unread .n-body p::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:7px;vertical-align:middle}
+
+/* Toast */
+.toast-wrap{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);z-index:120;display:flex;flex-direction:column;gap:8px;align-items:center;width:min(420px,calc(100% - 32px));pointer-events:none}
+.toast{background:#2A2234;color:var(--ink);border:1px solid rgba(245,239,230,.14);border-radius:14px;padding:12px 16px;font-size:.86rem;box-shadow:0 10px 30px rgba(0,0,0,.4);pointer-events:auto;animation:toastIn .2s var(--ease)}
+@keyframes toastIn{from{transform:translateY(10px);opacity:0}to{transform:translateY(0);opacity:1}}
+
+/* Settings list */
+.setting-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid rgba(245,239,230,.08)}
+.setting-row .s-info b{display:block;font-size:.92rem}
+.setting-row .s-info span{display:block;font-size:.78rem;color:var(--muted);margin-top:2px}
+
+/* Auth */
+.auth-wrap{max-width:420px;margin:30px auto;padding:0 0 40px}
+.auth-card{background:var(--surface);border:1px solid rgba(245,239,230,.08);border-radius:22px;padding:24px}
+.auth-card h2{font:700 1.8rem/1.1 var(--display);letter-spacing:-.03em;margin-bottom:6px}
+.auth-card .sub{color:var(--muted);font-size:.9rem;margin-bottom:20px}
+.auth-tabs{display:flex;gap:4px;background:#16111D;border-radius:12px;padding:4px;margin-bottom:18px}
+.auth-tabs button{flex:1;height:38px;border:0;border-radius:9px;background:none;color:var(--muted);font:600 .86rem var(--body)}
+.auth-tabs button.on{background:var(--raised);color:var(--ink)}
+.auth-note{font-size:.78rem;color:var(--muted);margin-top:14px;line-height:1.5;text-align:center}
+
+/* Misc */
+.muted{color:var(--muted)}
+.divider{height:1px;background:var(--line);margin:18px 0}
+.back-link{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--muted);font:500 .88rem var(--body);padding:6px 0;margin:10px 0 0}
+.back-link:hover{color:var(--ink)}
+.hide{display:none !important}
+@media(max-width:600px){
+  .hero-rec{gap:12px}
+  .hero-rec .poster{width:100px;min-width:100px;height:150px}
+  .hero-rec-txt h3{font-size:1.25rem}
+  .stats-card{flex-direction:column;align-items:flex-start}
+  .detail-hero{height:260px}
+  .shelf-row{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+<!-- SVG icon sprite -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4.2L6 21z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1 1 0 0 0 .2 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1 1 0 0 0-1.8.2 1 1 0 0 0-.2.6V21a2 2 0 0 1-4 0v-.1a1 1 0 0 0-1.8-.2 1 1 0 0 0-1.8.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1 1 0 0 0-.2-1.8 1 1 0 0 0-.6-.2H3a2 2 0 0 1 0-4h.1a1 1 0 0 0 1-.6 1 1 0 0 0-.2-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1 1 0 0 0 1.8-.2 1 1 0 0 0 .2-.6V3a2 2 0 0 1 4 0v.1a1 1 0 0 0 1 1 1 1 0 0 0 1.8-.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1 1 0 0 0 .2 1.8 1 1 0 0 0 .6.2H21a2 2 0 0 1 0 4h-.1a1 1 0 0 0-1 .6z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3.1-5.8 3.1 1.1-6.5L2.6 9.8l6.5-.9z"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 8h5M2 16h5M17 8h5M17 16h5"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-award" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="5.5"/><path d="m8.6 13 -1.6 8 5-3 5 3-1.6-8"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <!-- Sidebar (desktop) -->
+  <aside class="sidebar">
+    <a class="brand" href="#" onclick="navigate('home');return false;">perde<span class="dot">.</span></a>
+    <nav class="side-nav" aria-label="Ana menü">
+      <button data-nav="home" onclick="navigate('home')"><svg class="ic"><use href="#i-home"/></svg><span>Ana sayfa</span></button>
+      <button data-nav="library" onclick="navigate('library')"><svg class="ic"><use href="#i-bookmark"/></svg><span>Kütüphane</span></button>
+      <button data-nav="together" onclick="navigate('together')"><svg class="ic"><use href="#i-users"/></svg><span>Birlikte</span></button>
+      <button data-nav="profile" onclick="navigate('profile')"><svg class="ic"><use href="#i-user"/></svg><span>Profil</span></button>
+    </nav>
+    <div class="side-spacer"></div>
+    <div class="side-user">
+      <div class="av sm" id="sideAvatar">?</div>
+      <div style="min-width:0">
+        <b id="sideName">Misafir</b>
+        <span id="sideHandle" class="meta">@misafir</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <div class="main">
+    <header class="topbar">
+      <div class="page-title" id="topTitle"><span class="wordmark">perde<span class="dot">.</span></span></div>
+      <div class="topbar-actions">
+        <button class="iconbtn" id="btnNotif" onclick="openNotifications()" aria-label="Bildirimler">
+          <svg class="ic"><use href="#i-bell"/></svg>
+          <span class="dot-badge" id="notifDot" style="display:none"></span>
+        </button>
+        <button class="iconbtn" onclick="openSearch()" aria-label="Ara ve ekle">
+          <svg class="ic"><use href="#i-search"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="main-pad">
+      <!-- HOME VIEW -->
+      <section id="view-home" class="view">
+        <p class="greet" id="greetText">İyi akşamlar.</p>
+        <p class="greet-sub" id="greetSub">Bu akşamlık bir öneri ve senin film dünyandan özetler.</p>
+
+        <div class="section-head">
+          <h2>Bu akşam için</h2>
+          <button class="link" onclick="shuffleRecommendation()">Başka öner</button>
+        </div>
+        <div id="heroRec"></div>
+        <div id="moreRecs"></div>
+
+        <div class="section-head">
+          <h2>Yıl özeti</h2>
+          <span class="meta" id="yearLabel"></span>
+        </div>
+        <div class="card stats-card">
+          <div class="ring" id="yearRing" style="--p:0">
+            <div class="ring-in"><b id="yearCount">0</b><small>film</small></div>
+          </div>
+          <div class="stat-grid">
+            <div><b id="statHours">0</b><span>saat</span></div>
+            <div><b id="statAvg">—</b><span>ortalama puan</span></div>
+            <div><b id="statGenre">—</b><span>en çok tür</span></div>
+            <div><b id="statStreak">0</b><span>bu ay kayıt</span></div>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <h2>Arkadaş hareketleri</h2>
+          <button class="link" onclick="navigate('together')">Tümü</button>
+        </div>
+        <div class="card" id="homeFeed"></div>
+      </section>
+
+      <!-- LIBRARY VIEW -->
+      <section id="view-library" class="view hide">
+        <button class="add-pill" onclick="openSearch()">
+          <svg class="ic"><use href="#i-plus"/></svg>
+          <span>Film veya dizi ekle...</span>
+        </button>
+        <div class="seg-row">
+          <div class="seg" id="libFilter">
+            <button class="on" data-filter="all" onclick="setLibFilter('all',this)">Tümü</button>
+            <button data-filter="movie" onclick="setLibFilter('movie',this)">Filmler</button>
+            <button data-filter="tv" onclick="setLibFilter('tv',this)">Diziler</button>
+          </div>
+          <select class="select-sort" id="libSort" onchange="renderLibrary()">
+            <option value="date">Son eklenen</option>
+            <option value="rating">Puana göre</option>
+            <option value="title">Ada göre</option>
+          </select>
+        </div>
+        <p class="meta" id="libSummary" style="margin-bottom:8px"></p>
+        <div class="entries" id="libList"></div>
+      </section>
+
+      <!-- TOGETHER VIEW -->
+      <section id="view-together" class="view hide">
+        <div class="section-head" style="margin-top:18px">
+          <h2>Ortak listeler</h2>
+          <button class="link" onclick="openCreateList()">+ Yeni liste</button>
+        </div>
+        <div id="sharedLists"></div>
+
+        <div class="section-head">
+          <h2>Arkadaşlar</h2>
+          <button class="link" onclick="openAddFriend()">+ Arkadaş ekle</button>
+        </div>
+        <div class="card" id="friendsList"></div>
+
+        <div class="section-head">
+          <h2>Birlikte fikir</h2>
+        </div>
+        <div class="card" style="display:flex;gap:14px;align-items:flex-start">
+          <div style="width:42px;height:42px;border-radius:12px;background:rgba(232,87,63,.12);display:grid;place-items:center;color:var(--accent);flex:none">
+            <svg class="ic"><use href="#i-film"/></svg>
+          </div>
+          <div>
+            <b style="display:block;font-family:var(--display);margin-bottom:4px">İzleme odası (yakında)</b>
+            <p class="meta">Aynı anda izlemek için oda kur, sohbet et, tepki ver. Bu özellik Supabase Realtime ile eklenecek (yorumlarda altyapı notu var).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- PROFILE VIEW -->
+      <section id="view-profile" class="view hide">
+        <div class="profile-hero">
+          <div class="cover" id="profileCover">
+            <button class="btn sm ghost cover-edit" onclick="openEditProfile()" style="background:rgba(12,9,16,.55);backdrop-filter:blur(6px)"><svg class="ic"><use href="#i-edit"/></svg>Düzenle</button>
+          </div>
+          <div class="profile-head">
+            <div class="profile-top">
+              <div class="av xl" id="profileAvatar">?</div>
+              <button class="btn sm ghost" onclick="openSettings()"><svg class="ic"><use href="#i-settings"/></svg>Ayarlar</button>
+            </div>
+            <div class="profile-id">
+              <h2 id="profileName">İsim</h2>
+              <div class="handle" id="profileHandle">@kullanici</div>
+            </div>
+            <p class="profile-bio" id="profileBio"></p>
+            <div class="profile-stats">
+              <div><b id="pStatFilms">0</b><span>film</span></div>
+              <div><b id="pStatShows">0</b><span>dizi</span></div>
+              <div><b id="pStatReviews">0</b><span>yorum</span></div>
+              <div><b id="pStatFriends">0</b><span>arkadaş</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <h2>Raflarım</h2>
+          <button class="link" onclick="openCreateShelf()">+ Raf</button>
+        </div>
+        <div class="shelf-row" id="shelfRow"></div>
+
+        <div class="section-head">
+          <h2>Rozetler</h2>
+          <span class="meta" id="badgeCount"></span>
+        </div>
+        <div class="card">
+          <div class="badge-row" id="badgeRow"></div>
+        </div>
+
+        <div class="section-head">
+          <h2>Son kayıtlar</h2>
+          <button class="link" onclick="navigate('library')">Tümü</button>
+        </div>
+        <div class="entries" id="profileRecent"></div>
+      </section>
+
+      <!-- DETAIL VIEW (overlayed inside main content) -->
+      <section id="view-detail" class="view hide detail-view">
+        <button class="back-link" onclick="closeDetail()"><svg class="ic" style="width:16px;height:16px"><use href="#i-back"/></svg>Geri</button>
+        <div id="detailContent"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- Mobile Tabbar -->
+<nav class="tabbar" aria-label="Sekmeler">
+  <button data-nav="home" onclick="navigate('home')"><svg class="ic"><use href="#i-home"/></svg><span>Ana</span></button>
+  <button data-nav="library" onclick="navigate('library')"><svg class="ic"><use href="#i-bookmark"/></svg><span>Kütüphane</span></button>
+  <button data-nav="together" onclick="navigate('together')"><svg class="ic"><use href="#i-users"/></svg><span>Birlikte</span></button>
+  <button data-nav="profile" onclick="navigate('profile')"><svg class="ic"><use href="#i-user"/></svg><span>Profil</span></button>
+</nav>
+
+<!-- MODAL: SEARCH / ADD -->
+<div class="modal-overlay" id="modal-search" onclick="overlayClose(event,'modal-search')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Film veya dizi ara">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px">
+      <div>
+        <div class="sheet-title">Film veya dizi ekle</div>
+        <div class="sheet-desc" style="margin:0">Başlık ara, kütüphanene ekle veya puanla.</div>
+      </div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-search')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="search-box">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input id="searchInput" type="text" placeholder="Örn: Before Sunrise, The Bear..." oninput="handleSearchInput()">
+    </div>
+    <div class="chip-row" style="margin-top:12px">
+      <button class="chip on" data-stype="all" onclick="setSearchType('all',this)">Tümü</button>
+      <button class="chip" data-stype="movie" onclick="setSearchType('movie',this)">Film</button>
+      <button class="chip" data-stype="tv" onclick="setSearchType('tv',this)">Dizi</button>
+    </div>
+    <div class="results" id="searchResults"></div>
+    <p class="meta" style="margin-top:12px" id="searchHint">İpucu: katalogdan bir başlık seçip "Puanla" ile günlüğüne ekleyebilirsin.</p>
+  </div>
+</div>
+
+<!-- MODAL: RATE / LOG -->
+<div class="modal-overlay" id="modal-rate" onclick="overlayClose(event,'modal-rate')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Puanla ve kaydet">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <img class="poster" id="ratePoster" src="" alt="">
+      <div>
+        <strong id="rateTitle">Başlık</strong>
+        <div class="meta" id="rateMeta"></div>
+      </div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-rate')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+
+    <div class="field">
+      <label>Puanın</label>
+      <div class="rate-picker">
+        <div class="star-pick" id="starPick"></div>
+        <span class="rate-val" id="rateVal">—</span>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="rateDate">İzleme tarihi</label>
+      <input class="input" type="date" id="rateDate">
+    </div>
+
+    <div class="field">
+      <label for="rateReview">Kısa yorumun (isteğe bağlı)</label>
+      <textarea class="input" id="rateReview" maxlength="280" placeholder="Bu film sende ne bıraktı?" oninput="updateCharCount()"></textarea>
+      <span class="char-count" id="charCount">0 / 280</span>
+    </div>
+
+    <div class="toggle-row">
+      <span>Tekrar izledim</span>
+      <button class="switch" id="rewatchSwitch" onclick="toggleSwitch(this)" role="switch" aria-checked="false"></button>
+    </div>
+    <div class="toggle-row">
+      <span>Beğendim (kalp)</span>
+      <button class="switch" id="likeSwitch" onclick="toggleSwitch(this)" role="switch" aria-checked="false"></button>
+    </div>
+
+    <div class="sheet-foot">
+      <button class="btn ghost" onclick="closeModal('modal-rate')">Vazgeç</button>
+      <button class="btn pri" onclick="saveLog()">Günlüğe kaydet</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: NOTIFICATIONS -->
+<div class="modal-overlay" id="modal-notif" onclick="overlayClose(event,'modal-notif')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Bildirimler">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div class="sheet-title">Bildirimler</div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-notif')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="notifList"></div>
+    <div class="sheet-foot">
+      <button class="btn ghost block" onclick="markNotifsRead()">Tümünü okundu işaretle</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: EDIT PROFILE -->
+<div class="modal-overlay" id="modal-edit-profile" onclick="overlayClose(event,'modal-edit-profile')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Profili düzenle">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div class="sheet-title">Profili düzenle</div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-edit-profile')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="field">
+      <label for="editName">Görünen ad</label>
+      <input class="input" id="editName" type="text" maxlength="40">
+    </div>
+    <div class="field">
+      <label for="editHandle">Kullanıcı adı</label>
+      <input class="input" id="editHandle" type="text" maxlength="24" placeholder="ornek: irem">
+    </div>
+    <div class="field">
+      <label for="editBio">Biyografi</label>
+      <textarea class="input" id="editBio" maxlength="160" placeholder="Film zevkin hakkında birkaç kelime..."></textarea>
+    </div>
+    <div class="field">
+      <label for="editAvatar">Avatar URL (veya Supabase Storage'dan yüklenen URL)</label>
+      <input class="input" id="editAvatar" type="text" placeholder="https://...">
+    </div>
+    <div class="field">
+      <label for="editCover">Kapak görseli URL</label>
+      <input class="input" id="editCover" type="text" placeholder="https://...">
+    </div>
+    <div class="sheet-foot">
+      <button class="btn ghost" onclick="closeModal('modal-edit-profile')">Vazgeç</button>
+      <button class="btn pri" onclick="saveProfile()">Kaydet</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: CREATE SHARED LIST -->
+<div class="modal-overlay" id="modal-create-list" onclick="overlayClose(event,'modal-create-list')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Yeni ortak liste">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div class="sheet-title">Yeni ortak liste</div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-create-list')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="sheet-desc">Arkadaşlarınla birlikte dolduracağınız bir izleme listesi oluştur.</p>
+    <div class="field">
+      <label for="listName">Liste adı</label>
+      <input class="input" id="listName" type="text" placeholder="Örn: Bu cuma ne izlesek?">
+    </div>
+    <div class="field">
+      <label for="listDesc">Açıklama</label>
+      <input class="input" id="listDesc" type="text" placeholder="Kısa bir not...">
+    </div>
+    <div class="sheet-foot">
+      <button class="btn ghost" onclick="closeModal('modal-create-list')">Vazgeç</button>
+      <button class="btn pri" onclick="createSharedList()">Oluştur</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: ADD FRIEND -->
+<div class="modal-overlay" id="modal-add-friend" onclick="overlayClose(event,'modal-add-friend')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Arkadaş ekle">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div class="sheet-title">Arkadaş ekle</div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-add-friend')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="sheet-desc">Kullanıcı adıyla arkadaş ekle. (Demo modda yerel listeye eklenir.)</p>
+    <div class="field">
+      <label for="friendHandle">Kullanıcı adı</label>
+      <input class="input" id="friendHandle" type="text" placeholder="@kullanici">
+    </div>
+    <div class="field">
+      <label for="friendName">Görünen ad (opsiyonel)</label>
+      <input class="input" id="friendName" type="text" placeholder="Ad Soyad">
+    </div>
+    <div class="sheet-foot">
+      <button class="btn ghost" onclick="closeModal('modal-add-friend')">Vazgeç</button>
+      <button class="btn pri" onclick="addFriend()">Ekle</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: SETTINGS / AUTH -->
+<div class="modal-overlay" id="modal-settings" onclick="overlayClose(event,'modal-settings')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Ayarlar">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div class="sheet-title">Ayarlar</div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-settings')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+
+    <div class="setting-row">
+      <div class="s-info">
+        <b>Hesap</b>
+        <span id="authStatus">Demo mod (localStorage). Supabase bağlamak için JS'deki ayarları aç.</span>
+      </div>
+    </div>
+
+    <div class="setting-row">
+      <div class="s-info">
+        <b>Verileri dışa aktar</b>
+        <span>Günlüğünü JSON olarak indir.</span>
+      </div>
+      <button class="btn sm ghost" onclick="exportData()">İndir</button>
+    </div>
+
+    <div class="setting-row">
+      <div class="s-info">
+        <b>Verileri içe aktar</b>
+        <span>Önceden dışa aktardığın JSON dosyasını yükle.</span>
+      </div>
+      <label class="btn sm ghost" style="cursor:pointer">
+        Yükle
+        <input type="file" accept="application/json" style="display:none" onchange="importData(event)">
+      </label>
+    </div>
+
+    <div class="setting-row">
+      <div class="s-info">
+        <b>Demo verisini sıfırla</b>
+        <span>Yerel verileri silip başlangıç durumuna döner.</span>
+      </div>
+      <button class="btn sm ghost" onclick="resetDemo()">Sıfırla</button>
+    </div>
+
+    <div class="divider"></div>
+    <div class="card" style="background:#16111D">
+      <b style="display:block;font-family:var(--display);margin-bottom:6px">Supabase bağlantısı</b>
+      <p class="meta" style="margin-bottom:10px">Gerçek sunucuya bağlamak için bu dosyanın kaynak kodundaki <code>SUPABASE_URL</code>, <code>SUPABASE_ANON_KEY</code> ve <code>USE_SUPABASE</code> alanlarını düzenle. Tüm SQL şeması ve kurulum adımları dosyanın en üstündeki yorum bloğunda.</p>
+      <p class="meta">Durum: <span id="sbStatus" style="color:var(--star)">Bağlı değil (demo)</span></p>
+    </div>
+
+    <div class="sheet-foot">
+      <button class="btn ghost block" onclick="closeModal('modal-settings')">Kapat</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: LIST DETAIL -->
+<div class="modal-overlay" id="modal-list-detail" onclick="overlayClose(event,'modal-list-detail')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Liste detayı">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div>
+        <div class="sheet-title" id="listDetailTitle">Liste</div>
+        <div class="sheet-desc" id="listDetailDesc" style="margin:0"></div>
+      </div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-list-detail')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div id="listDetailItems"></div>
+    <div class="divider"></div>
+    <div class="field">
+      <label>Listeye film ekle</label>
+      <div class="input-row">
+        <select class="input" id="listAddSelect" style="flex:1"></select>
+        <button class="btn sm pri" onclick="addItemToList()">Ekle</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: GENERIC CONFIRM / CREATE SHELF -->
+<div class="modal-overlay" id="modal-shelf" onclick="overlayClose(event,'modal-shelf')">
+  <div class="sheet" role="dialog" aria-modal="true" aria-label="Yeni raf">
+    <div class="grab"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+      <div class="sheet-title">Yeni raf</div>
+      <button class="iconbtn ghost" onclick="closeModal('modal-shelf')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="field">
+      <label for="shelfName">Raf adı</label>
+      <input class="input" id="shelfName" type="text" placeholder="Örn: Comfort filmler">
+    </div>
+    <div class="field">
+      <label for="shelfDesc">Açıklama</label>
+      <input class="input" id="shelfDesc" type="text" placeholder="Kısa bir not...">
+    </div>
+    <div class="sheet-foot">
+      <button class="btn ghost" onclick="closeModal('modal-shelf')">Vazgeç</button>
+      <button class="btn pri" onclick="createShelf()">Oluştur</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="true"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+/* ##################################################################
+ * PERDE — UYGULAMA (SUPABASE BAĞLI + GERÇEK FİLMLER)
+ * ##################################################################
+ * # Bu sürüm Supabase'e bağlıdır. Auth + log + arkadaş + listeler sunucudadır.
+ * # Gerçek filmler client-side olarak sampleapis.com üzerinden yüklenir
+ * # ve arama ile Supabase "titles" tablosuna önbelleklenir.
+ * # NOT: Anon key public'tir (RLS korur). Service role key burada YOKTUR.
+ * ################################################################## */
+
+const SUPABASE_URL = "https://jxyjfiksslahwsjmspmj.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_WP9vdZNyLOLtQuRNGjKcnw_1MSicrbX";
+const USE_SUPABASE = true;
+
+let sb = null;
+let currentUser = null;
+let sessionReady = false;
+
+const CATALOG = []; // gerçek filmler buraya yüklenecek
+const TITLE_MAP = new Map(); // external_id -> title obj
+const DB_TITLE_MAP = new Map(); // external_id -> db row id
+
+const STORAGE_KEY = "perde_app_cache_v2";
+function defaultState() {
+  return {
+    profile: { name: "Misafir", handle: "misafir", bio: "", avatar: "", cover: "https://images.unsplash.com/photo-1478720568477-152d9b164e26?q=80&w=1400&auto=format&fit=crop" },
+    logs: [], watchlist: [], friends: [], friendActivity: [],
+    sharedLists: [], shelves: [], notifications: []
+  };
+}
+let state = defaultState();
+function saveCache(){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify({catalog: CATALOG.slice(0,300)})); }catch(e){} }
+function loadCache(){ try{ const r=JSON.parse(localStorage.getItem(STORAGE_KEY)||"null"); if(r&&Array.isArray(r.catalog)){ r.catalog.forEach(addToCatalog); } }catch(e){} }
+
+const $ = (id) => document.getElementById(id);
+const $$ = (sel, ctx=document) => Array.from(ctx.querySelectorAll(sel));
+function uid(prefix="id"){ return prefix + "_" + Math.random().toString(36).slice(2,9); }
+function todayISO(){ return new Date().toISOString().slice(0,10); }
+function getTitle(id){ return CATALOG.find(t=>t.id===id); }
+function posterOf(id){ const t=getTitle(id); return t ? t.poster : ""; }
+function escapeHtml(s=""){ return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function initials(name="?"){ return (name||"?").trim().split(/\s+/).slice(0,2).map(p=>p[0]).join('').toUpperCase() || "?"; }
+function fmtDate(iso){ if(!iso) return ""; const d=new Date(iso+"T00:00:00"); return d.toLocaleDateString('tr-TR',{day:'numeric',month:'short',year:'numeric'}); }
+function shortDate(iso){ if(!iso) return ""; const d=new Date(iso+"T00:00:00"); return d.toLocaleDateString('tr-TR',{day:'numeric',month:'short'}); }
+function starsHTML(rating,size=""){ const pct=Math.max(0,Math.min(100,(Number(rating||0)/5)*100)); const cls=size?`stars ${size}`:'stars'; return `<span class="${cls}" aria-label="${rating||0} / 5"><span class="stars-bg">★★★★★</span><span class="stars-fg" style="width:${pct}%">★★★★★</span></span>`; }
+function toast(msg){ const wrap=$("toastWrap"); const el=document.createElement("div"); el.className="toast"; el.textContent=msg; wrap.appendChild(el); setTimeout(()=>{ el.style.opacity="0"; el.style.transition="opacity .2s"; setTimeout(()=>el.remove(),200); }, 2600); }
+
+/* -------------------- MOVIES (REAL) -------------------- */
+function normalizeMovie(it, genreHint){
+  const external = String(it.imdbId || it.id || (genreHint+'-'+(it.title||'').replace(/\s+/g,'-').toLowerCase()));
+  const poster = (it.posterURL || it.posterUrl || it.poster || '').replace('http://','https://');
+  const title = it.title || it.name || 'Adsız';
+  const year = it.year ? Number(String(it.year).slice(0,4)) : null;
+  return {
+    id: 'm_' + external.replace(/[^a-zA-Z0-9_-]/g,''),
+    external_id: external,
+    source: 'sampleapis',
+    type: 'movie',
+    title,
+    year: isNaN(year)?null:year,
+    director: it.director || it.artistName || '',
+    runtime: it.runtime ? Number(String(it.runtime).replace(/\D/g,''))||null : null,
+    genres: [genreHint ? prettifyGenre(genreHint) : (it.genre || 'Film')].filter(Boolean),
+    poster: poster || 'https://placehold.co/400x600/2a2234/f5efe6?text=' + encodeURIComponent(title),
+    backdrop: poster || '',
+    overview: it.overview || it.plot || `${title} için gerçek katalog kaydı.`,
+    vote: it.imdbRating ? Number(it.imdbRating) : (7 + ((title.length % 18) / 10))
+  };
+}
+function prettifyGenre(g){
+  const map = {'action-adventure':'Aksiyon','animation':'Animasyon','classic':'Klasik','comedy':'Komedi','drama':'Dram','horror':'Korku','family':'Aile','mystery':'Gizem','scifi-fantasy':'Bilim Kurgu','western':'Western'};
+  return map[g] || g;
+}
+function addToCatalog(t){
+  if(!t || !t.external_id) return;
+  if(TITLE_MAP.has(t.external_id)){
+    // merge
+    const ex = TITLE_MAP.get(t.external_id);
+    Object.assign(ex, {...t, genres: Array.from(new Set([...(ex.genres||[]), ...(t.genres||[])]))});
+    return ex;
+  }
+  // avoid duplicate by title+year
+  const dup = CATALOG.find(x=>x.title.toLowerCase()===t.title.toLowerCase() && x.year===t.year);
+  if(dup){ TITLE_MAP.set(t.external_id, dup); return dup; }
+  CATALOG.push(t);
+  TITLE_MAP.set(t.external_id, t);
+  return t;
+}
+
+async function loadRealMovies(){
+  const cats = ['drama','comedy','action-adventure','animation','classic','horror','family','mystery','scifi-fantasy','western'];
+  let loaded = 0;
+  await Promise.all(cats.map(async (cat)=>{
+    try{
+      const res = await fetch(`https://api.sampleapis.com/movies/${cat}`);
+      if(!res.ok) return;
+      const data = await res.json();
+      (data||[]).forEach(it => { addToCatalog(normalizeMovie(it, cat)); loaded++; });
+    }catch(e){ console.warn('movie load fail', cat, e); }
+  }));
+  // enrich some well-known titles with better metadata
+  enrichKnown();
+  // update UI
+  renderAll();
+  if(loaded>0) toast(`${CATALOG.length} gerçek film yüklendi.`);
+  else toast('Filmler yüklenemedi, ama arama ile ekleyebilirsin.');
+  saveCache();
+}
+function enrichKnown(){
+  // ensure posters are https and decent
+  CATALOG.forEach(t=>{ if(!t.poster) t.poster='https://placehold.co/400x600/2a2234/f5efe6?text='+encodeURIComponent(t.title); });
+}
+/* -------------------- SUPABASE -------------------- */
+async function sbInit(){
+  sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  const { data } = await sb.auth.getSession();
+  sessionReady = true;
+  if(data && data.session){ await onSignedIn(data.session.user); }
+  else { renderAll(); showAuthBanner(); }
+  sb.auth.onAuthStateChange(async (_event, session) => {
+    if(session && session.user) await onSignedIn(session.user);
+    else { currentUser = null; state = defaultState(); renderAll(); showAuthBanner(); }
+  });
+}
+
+function showAuthBanner(){
+  // show login prompt in home
+  const greet = $("greetSub");
+  if(greet && !currentUser) greet.innerHTML = 'Gerçek filmleri görmek için giriş yap. <button class="link" onclick="openAuth()">Giriş / Kayıt</button>';
+}
+
+async function onSignedIn(user){
+  currentUser = user;
+  await ensureProfile(user);
+  await loadAllFromSupabase();
+  renderAll();
+}
+
+async function ensureProfile(user){
+  const username = (user.email||'user').split('@')[0].replace(/[^a-z0-9_]/gi,'').toLowerCase().slice(0,20) || ('u'+user.id.slice(0,6));
+  const display = user.user_metadata?.display_name || username;
+  await sb.from('profiles').upsert({ id: user.id, username, display_name: display }, { onConflict:'id' });
+}
+
+async function loadAllFromSupabase(){
+  if(!currentUser) return;
+  // profile
+  const { data: prof } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+  if(prof){
+    state.profile.name = prof.display_name || state.profile.name;
+    state.profile.handle = prof.username || state.profile.handle;
+    state.profile.bio = prof.bio || '';
+    state.profile.avatar = prof.avatar_url || '';
+    state.profile.cover = prof.cover_url || state.profile.cover;
+  }
+  // titles cache from db (so logs/lists resolve)
+  const { data: titles } = await sb.from('titles').select('*').order('created_at',{ascending:false}).limit(500);
+  (titles||[]).forEach(dbTitleToLocal);
+  // logs
+  const { data: logs } = await sb.from('logs').select('*').eq('user_id', currentUser.id).order('watched_on',{ascending:false});
+  state.logs = (logs||[]).map(l => ({
+    id: l.id, titleId: localIdFromDbTitleId(l.title_id), type: localTypeFromDbTitleId(l.title_id),
+    rating: l.rating ? Number(l.rating) : 0, review: l.review||'', watchedOn: l.watched_on, liked: !!l.liked, rewatch: !!l.rewatch
+  })).filter(l=>l.titleId);
+  // watchlist
+  const { data: wl } = await sb.from('watchlist').select('title_id').eq('user_id', currentUser.id);
+  state.watchlist = (wl||[]).map(w=>localIdFromDbTitleId(w.title_id)).filter(Boolean);
+  // shelves
+  const { data: shelves } = await sb.from('shelves').select('*, shelf_items(title_id)').eq('user_id', currentUser.id).order('created_at',{ascending:false});
+  state.shelves = (shelves||[]).map(s=>({ id:s.id, name:s.name, desc:s.description||'', titleIds:(s.shelf_items||[]).map(i=>localIdFromDbTitleId(i.title_id)).filter(Boolean) }));
+  // friends
+  await loadFriends();
+  // shared lists
+  await loadSharedLists();
+  // notifications
+  const { data: notifs } = await sb.from('notifications').select('*').eq('user_id', currentUser.id).order('created_at',{ascending:false}).limit(30);
+  state.notifications = (notifs||[]).map(n=>({ id:n.id, type:n.type, text: notifText(n), time: timeAgo(n.created_at), read: !!n.read }));
+}
+
+function dbTitleToLocal(row){
+  const local = {
+    id: 'db_' + row.id,
+    db_id: row.id,
+    external_id: row.external_id || String(row.id),
+    source: row.source || 'db',
+    type: row.media_type || 'movie',
+    title: row.title,
+    year: row.year,
+    director: row.director || '',
+    runtime: row.runtime_min || null,
+    genres: row.genres || [],
+    poster: row.poster_url || '',
+    backdrop: row.backdrop_url || row.poster_url || '',
+    overview: row.overview || '',
+    vote: 7.5
+  };
+  DB_TITLE_MAP.set(String(row.external_id||row.id), row.id);
+  DB_TITLE_MAP.set('dbid:'+row.id, row.id);
+  addToCatalog(local);
+  return local;
+}
+function localIdFromDbTitleId(dbId){
+  const t = CATALOG.find(x=>x.db_id === dbId);
+  return t ? t.id : null;
+}
+function localTypeFromDbTitleId(dbId){
+  const t = CATALOG.find(x=>x.db_id === dbId);
+  return t ? t.type : 'movie';
+}
+function notifText(n){
+  const p = n.payload || {};
+  if(n.type==='friend_accept') return `<b>Bir arkadaşın</b> isteğini kabul etti.`;
+  if(n.type==='friend_request') return `<b>Yeni arkadaşlık isteği</b> aldın.`;
+  if(n.type==='list_vote') return `<b>Listende</b> yeni bir oy var.`;
+  return p.text ? escapeHtml(p.text) : 'Yeni bildirim.';
+}
+function timeAgo(iso){
+  if(!iso) return '';
+  const d = new Date(iso); const s=(Date.now()-d.getTime())/1000;
+  if(s<60) return 'şimdi'; if(s<3600) return Math.floor(s/60)+'dk'; if(s<86400) return Math.floor(s/3600)+'s';
+  if(s<172800) return 'dün'; return Math.floor(s/86400)+'g';
+}
+
+async function ensureTitleInDb(titleObj){
+  // upsert by (source, external_id)
+  const row = {
+    external_id: String(titleObj.external_id),
+    source: titleObj.source || 'sampleapis',
+    media_type: titleObj.type || 'movie',
+    title: titleObj.title,
+    year: titleObj.year || null,
+    director: titleObj.director || null,
+    poster_url: titleObj.poster || null,
+    backdrop_url: titleObj.backdrop || titleObj.poster || null,
+    overview: titleObj.overview || null,
+    genres: titleObj.genres || [],
+    runtime_min: titleObj.runtime || null
+  };
+  let { data, error } = await sb.from('titles').upsert(row, { onConflict:'source,external_id' }).select('*').single();
+  if(error){
+    // try select existing
+    const r = await sb.from('titles').select('*').eq('source', row.source).eq('external_id', row.external_id).single();
+    data = r.data;
+  }
+  if(data){
+    dbTitleToLocal(data);
+    return data.id;
+  }
+  return null;
+}
+/* -------------------- AUTH UI -------------------- */
+function openAuth(){
+  const html = `
+  <div class="modal-overlay open" id="modal-auth" onclick="overlayClose(event,'modal-auth')">
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Giriş yap">
+      <div class="grab"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px">
+        <div class="sheet-title">perde'ye giriş yap</div>
+        <button class="iconbtn ghost" onclick="closeModal('modal-auth')" aria-label="Kapat"><svg class="ic"><use href="#i-close"/></svg></button>
+      </div>
+      <p class="sheet-desc">Gerçek film günlüğünü kullanmak için hesap oluştur veya giriş yap.</p>
+      <div class="auth-tabs">
+        <button class="on" id="authTabIn" onclick="switchAuthTab('in')">Giriş</button>
+        <button id="authTabUp" onclick="switchAuthTab('up')">Kayıt ol</button>
+      </div>
+      <div class="field"><label for="authEmail">E-posta</label><input class="input" id="authEmail" type="email" placeholder="ornek@mail.com"></div>
+      <div class="field"><label for="authPass">Şifre</label><input class="input" id="authPass" type="password" placeholder="En az 6 karakter"></div>
+      <div class="field" id="authNameWrap" style="display:none"><label for="authName">Görünen ad</label><input class="input" id="authName" type="text" placeholder="Adın"></div>
+      <p class="meta" id="authMsg" style="min-height:1.2em;margin-bottom:8px"></p>
+      <div class="sheet-foot">
+        <button class="btn ghost" onclick="closeModal('modal-auth')">Vazgeç</button>
+        <button class="btn pri" id="authSubmit" onclick="submitAuth()">Giriş yap</button>
+      </div>
+    </div>
+  </div>`;
+  // remove existing
+  const ex = document.getElementById('modal-auth'); if(ex) ex.remove();
+  document.body.insertAdjacentHTML('beforeend', html);
+}
+let authMode = 'in';
+function switchAuthTab(mode){
+  authMode = mode;
+  $('authTabIn').classList.toggle('on', mode==='in');
+  $('authTabUp').classList.toggle('on', mode==='up');
+  $('authNameWrap').style.display = mode==='up' ? 'block':'none';
+  $('authSubmit').textContent = mode==='up' ? 'Kayıt ol' : 'Giriş yap';
+}
+async function submitAuth(){
+  const email = $('authEmail').value.trim();
+  const password = $('authPass').value;
+  const name = $('authName') ? $('authName').value.trim() : '';
+  const msg = $('authMsg');
+  msg.textContent = 'Bekle...';
+  try{
+    if(authMode==='up'){
+      const { data, error } = await sb.auth.signUp({ email, password, options:{ data:{ display_name: name || email.split('@')[0] } } });
+      if(error) throw error;
+      msg.textContent = 'Kayıt oluşturuldu. E-posta doğrulama açıksa mailini kontrol et, değilse giriş yapıldı.';
+      if(data.session){ closeModal('modal-auth'); toast('Hoş geldin!'); }
+    } else {
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+      if(error) throw error;
+      closeModal('modal-auth'); toast('Giriş yapıldı.');
+    }
+  }catch(e){
+    msg.textContent = 'Hata: ' + (e.message || e);
+  }
+}
+async function signOut(){
+  await sb.auth.signOut();
+  closeModal('modal-settings');
+  toast('Çıkış yapıldı.');
+}
+
+function openSettings(){
+  $("sbStatus").textContent = USE_SUPABASE ? "Bağlı (Supabase)" : "Demo";
+  $("sbStatus").style.color = "#7bd88f";
+  const authStatus = $("authStatus");
+  if(currentUser){
+    authStatus.innerHTML = `Giriş yapıldı: <b>${escapeHtml(currentUser.email||'')}</b> <button class="link" onclick="signOut()">Çıkış yap</button>`;
+  } else {
+    authStatus.innerHTML = `Giriş yapılmadı. <button class="link" onclick="closeModal('modal-settings');openAuth()">Giriş / Kayıt</button>`;
+  }
+  openModal("modal-settings");
+}
+/* -------------------- NAV -------------------- */
+let currentView = "home";
+let currentDetailId = null;
+
+function navigate(view){
+  currentView = view;
+  $$(".view").forEach(v => v.classList.add("hide"));
+  const el = $("view-" + view);
+  if(el) el.classList.remove("hide");
+  // detail is special
+  $("view-detail").classList.toggle("hide", view !== "detail");
+  if(view !== "detail") currentDetailId = null;
+
+  // nav active states
+  $$("[data-nav]").forEach(btn => btn.classList.toggle("active", btn.dataset.nav === view));
+  // top title
+  const titles = { home: null, library: "Kütüphane", together: "Birlikte", profile: "Profil", detail: "Detay" };
+  if(view === "home"){
+    $("topTitle").innerHTML = `<span class="wordmark">perde<span class="dot">.</span></span>`;
+  } else {
+    $("topTitle").innerHTML = `<span>${titles[view] || "perde"}</span>`;
+  }
+  window.scrollTo({top:0, behavior:"smooth"});
+  renderView(view);
+}
+
+function renderView(view){
+  if(view==="home") renderHome();
+  if(view==="library") renderLibrary();
+  if(view==="together") renderTogether();
+  if(view==="profile") renderProfile();
+}
+
+function renderAll(){
+  renderSideUser();
+  renderView(currentView);
+  updateNotifDot();
+}
+
+/* -------------------- USER / SIDE -------------------- */
+function renderSideUser(){
+  const p = state.profile;
+  $("sideName").textContent = p.name || "Misafir";
+  $("sideHandle").textContent = "@" + (p.handle || "kullanici");
+  const av = $("sideAvatar");
+  if(p.avatar){ av.innerHTML = `<img src="${escapeHtml(p.avatar)}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover">`; }
+  else { av.textContent = initials(p.name); }
+}
+
+/* -------------------- HOME -------------------- */
+let recOffset = 0;
+function getUnwatched(){
+  const watched = new Set(state.logs.map(l=>l.titleId));
+  return CATALOG.filter(t => !watched.has(t.id));
+}
+function getRecommendation(){
+  const pool = getUnwatched();
+  if(pool.length === 0) return CATALOG[0];
+  return pool[recOffset % pool.length];
+}
+function shuffleRecommendation(){
+  recOffset++;
+  renderHome();
+  toast("Yeni öneri geldi.");
+}
+
+function renderHome(){
+  const p = state.profile;
+  const hour = new Date().getHours();
+  const selam = hour < 12 ? "Günaydın" : hour < 18 ? "İyi günler" : "İyi akşamlar";
+  $("greetText").textContent = `${selam}, ${p.name.split(' ')[0] || 'filmsever'}.`;
+  $("greetSub").textContent = "Bu akşamlık bir öneri ve senin film dünyandan özetler.";
+
+  // hero rec
+  const rec = getRecommendation();
+  const reason = recReason(rec);
+  $("heroRec").innerHTML = `
+    <div class="hero-rec">
+      <img class="poster" src="${escapeHtml(rec.poster)}" alt="${escapeHtml(rec.title)} posteri" loading="lazy">
+      <div class="hero-rec-txt">
+        <span class="tag">${rec.type === 'tv' ? 'Dizi önerisi' : 'Film önerisi'}</span>
+        <h3>${escapeHtml(rec.title)}</h3>
+        <div class="meta">${rec.year} · ${escapeHtml(rec.director)} · ${rec.runtime} dk</div>
+        <p class="reason">${escapeHtml(reason)}</p>
+        <div class="rec-actions">
+          <button class="btn pri sm" onclick="openRate('${rec.id}')">Günlüğe ekle</button>
+          <button class="btn ghost sm" onclick="openDetail('${rec.id}')">Detay</button>
+        </div>
+      </div>
+    </div>`;
+
+  // more recs (2 more)
+  const pool = getUnwatched().filter(t=>t.id !== rec.id).slice(0,3);
+  $("moreRecs").innerHTML = pool.map(t => `
+    <button class="rec-row" onclick="openDetail('${t.id}')">
+      <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+      <div class="rec-row-t">
+        <strong>${escapeHtml(t.title)}</strong>
+        <span class="reason">${t.year} · ${escapeHtml(t.genres.join(', '))}</span>
+      </div>
+      <span class="match">%${matchScore(t)}</span>
+    </button>
+  `).join('');
+
+  // stats
+  const year = new Date().getFullYear();
+  $("yearLabel").textContent = year;
+  const yearLogs = state.logs.filter(l => (l.watchedOn||"").startsWith(String(year)));
+  const filmCount = yearLogs.filter(l=>l.type==='movie').length;
+  const totalMin = yearLogs.reduce((sum,l)=>{ const t=getTitle(l.titleId); return sum + (t?.runtime||0); }, 0);
+  const ratings = yearLogs.filter(l=>typeof l.rating==='number').map(l=>l.rating);
+  const avg = ratings.length ? (ratings.reduce((a,b)=>a+b,0)/ratings.length).toFixed(1) : "—";
+  const genre = topGenre(yearLogs);
+  const thisMonth = new Date().toISOString().slice(0,7);
+  const monthCount = state.logs.filter(l => (l.watchedOn||"").startsWith(thisMonth)).length;
+  const goal = 50;
+  const pct = Math.min(100, Math.round((filmCount/goal)*100));
+
+  $("yearCount").textContent = filmCount;
+  $("yearRing").style.setProperty('--p', pct);
+  $("statHours").textContent = Math.round(totalMin/60);
+  $("statAvg").textContent = avg;
+  $("statGenre").textContent = genre || "—";
+  $("statStreak").textContent = monthCount;
+
+  // friend feed
+  renderHomeFeed();
+}
+
+function recReason(t){
+  const genre = t.genres[0] || "film";
+  if(state.logs.some(l=>{ const lt=getTitle(l.titleId); return lt && lt.genres.some(g=>t.genres.includes(g)) && l.rating>=4; }))
+    return `Sevdiğin ${genre.toLowerCase()} yapımlarına yakın bir ton. ${t.runtime} dk, ${t.year}.`;
+  return `${t.genres.join(' / ')} sevenler için güçlü bir seçenek. ${t.runtime} dk.`;
+}
+function matchScore(t){
+  // playful deterministic score
+  let base = 70;
+  const watchedGenres = new Set(state.logs.flatMap(l=>getTitle(l.titleId)?.genres||[]));
+  t.genres.forEach(g=>{ if(watchedGenres.has(g)) base += 6; });
+  if(state.watchlist.includes(t.id)) base += 8;
+  return Math.min(99, base + (t.id.charCodeAt(1) % 9));
+}
+function topGenre(logs){
+  const counts = {};
+  logs.forEach(l=>{ const t=getTitle(l.titleId); (t?.genres||[]).forEach(g=>counts[g]=(counts[g]||0)+1); });
+  let best=null, n=0;
+  for(const k in counts){ if(counts[k]>n){ n=counts[k]; best=k; } }
+  return best;
+}
+
+function renderHomeFeed(){
+  const items = state.friendActivity.slice(0,4);
+  if(!items.length){
+    $("homeFeed").innerHTML = `<div class="empty"><b>Henüz hareket yok</b>Arkadaş ekleyince burada görünecek.</div>`;
+    return;
+  }
+  $("homeFeed").innerHTML = `<div class="feed">${items.map(a=>{
+    const t = getTitle(a.posterId);
+    const av = `<div class="av sm">${escapeHtml(initials(a.who))}</div>`;
+    return `
+      <div class="feed-row">
+        ${av}
+        <p><b>${escapeHtml(a.who)}</b> ${escapeHtml(a.text)} <span class="tm">· ${escapeHtml(a.when)}</span></p>
+        ${t ? `<img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">` : ''}
+      </div>`;
+  }).join('')}</div>`;
+}
+
+/* -------------------- LIBRARY -------------------- */
+let libFilter = "all"; // all | movie | tv
+function setLibFilter(f, btn){
+  libFilter = f;
+  $$("#libFilter button").forEach(b=>b.classList.toggle("on", b.dataset.filter===f));
+  renderLibrary();
+}
+
+function renderLibrary(){
+  const sort = $("libSort").value;
+  let items = state.logs.map(l => ({...l, title: getTitle(l.titleId)})).filter(x=>x.title);
+  if(libFilter !== "all") items = items.filter(x=>x.type === libFilter);
+
+  if(sort === "date") items.sort((a,b)=> (b.watchedOn||"").localeCompare(a.watchedOn||""));
+  if(sort === "rating") items.sort((a,b)=> (b.rating||0)-(a.rating||0) || (b.watchedOn||"").localeCompare(a.watchedOn||""));
+  if(sort === "title") items.sort((a,b)=> a.title.title.localeCompare(b.title.title,'tr'));
+
+  const movieCount = state.logs.filter(l=>l.type==='movie').length;
+  const tvCount = state.logs.filter(l=>l.type==='tv').length;
+  $("libSummary").textContent = `${state.logs.length} kayıt · ${movieCount} film · ${tvCount} dizi`;
+
+  if(!items.length){
+    $("libList").innerHTML = `<div class="empty"><b>Henüz kayıt yok</b>Sağ üstteki arama butonundan bir film ekleyerek başla.</div>`;
+    return;
+  }
+
+  $("libList").innerHTML = items.map(l => {
+    const t = l.title;
+    return `
+      <button class="entry" onclick="openDetail('${t.id}')">
+        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+        <div class="entry-t">
+          <div class="entry-top">
+            <strong>${escapeHtml(t.title)}</strong>
+            <span class="rt">${l.rating ? Number(l.rating).toFixed(1) : '—'}</span>
+          </div>
+          <div class="entry-meta">${t.year} · ${t.type==='tv'?'Dizi':'Film'} · ${fmtDate(l.watchedOn)}</div>
+          <div>${starsHTML(l.rating||0)}</div>
+          ${l.review ? `<p class="rv-q">“${escapeHtml(l.review)}”</p>` : `<p class="meta" style="font-style:italic">Yorum yok</p>`}
+        </div>
+      </button>`;
+  }).join('');
+}
+
+/* -------------------- SEARCH / ADD -------------------- */
+let searchType = "all";
+let activeRateTitleId = null;
+let activeRateLogId = null;
+
+function openSearch(){
+  $("searchInput").value = "";
+  searchType = "all";
+  $$("#modal-search .chip").forEach(c=>c.classList.toggle("on", c.dataset.stype==="all"));
+  renderSearchResults("");
+  openModal("modal-search");
+  setTimeout(()=>$("searchInput").focus(), 100);
+}
+function setSearchType(t, btn){
+  searchType = t;
+  $$("#modal-search .chip").forEach(c=>c.classList.toggle("on", c.dataset.stype===t));
+  renderSearchResults($("searchInput").value);
+}
+function handleSearchInput(){
+  renderSearchResults($("searchInput").value);
+}
+function renderSearchResults(q){
+  q = (q||"").trim().toLowerCase();
+  let items = CATALOG.filter(t => {
+    if(searchType !== "all" && t.type !== searchType) return false;
+    if(!q) return true;
+    return (t.title+" "+t.director+" "+t.genres.join(" ")).toLowerCase().includes(q);
+  }).slice(0,10);
+
+  const loggedIds = new Set(state.logs.map(l=>l.titleId));
+  $("searchResults").innerHTML = items.map(t => {
+    const logged = loggedIds.has(t.id);
+    return `
+      <div class="res">
+        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+        <div class="res-t">
+          <strong>${escapeHtml(t.title)}</strong>
+          <span>${t.year} · ${t.type==='tv'?'Dizi':'Film'} · ${escapeHtml(t.director)}</span>
+        </div>
+        ${logged
+          ? `<span class="done"><svg class="ic"><use href="#i-check"/></svg>Kayıtlı</span>`
+          : `<button class="btn sm pri" onclick="openRate('${t.id}')">Puanla</button>`}
+      </div>`;
+  }).join('') || `<div class="empty" style="margin-top:14px"><b>Sonuç yok</b>Farklı bir başlık dene.</div>`;
+}
+
+/* -------------------- RATE / LOG -------------------- */
+function openRate(titleId, logId=null){
+  const t = getTitle(titleId);
+  if(!t) return;
+  activeRateTitleId = titleId;
+  activeRateLogId = logId;
+
+  // if existing log, prefill
+  const existing = logId ? state.logs.find(l=>l.id===logId) : state.logs.find(l=>l.titleId===titleId);
+  if(existing && !logId) activeRateLogId = existing.id;
+
+  $("ratePoster").src = t.poster;
+  $("ratePoster").alt = t.title + " posteri";
+  $("rateTitle").textContent = t.title;
+  $("rateMeta").textContent = `${t.year} · ${t.type==='tv'?'Dizi':'Film'} · ${t.director}`;
+
+  const rating = existing ? (existing.rating || 0) : 0;
+  setStarValue(rating);
+  $("rateDate").value = existing?.watchedOn || todayISO();
+  $("rateReview").value = existing?.review || "";
+  setSwitch($("rewatchSwitch"), !!existing?.rewatch);
+  setSwitch($("likeSwitch"), !!existing?.liked);
+  updateCharCount();
+
+  closeModal('modal-search');
+  openModal('modal-rate');
+}
+
+function buildStarPicker(){
+  const wrap = $("starPick");
+  wrap.innerHTML = "";
+  for(let i=1;i<=5;i++){
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.v = String(i);
+    b.innerHTML = "★";
+    b.setAttribute("aria-label", i + " yıldız");
+    b.addEventListener("click", ()=> setStarValue(i));
+    b.addEventListener("mousemove", (e)=> previewStar(e,i));
+    wrap.appendChild(b);
+  }
+  wrap.addEventListener("mouseleave", ()=> paintStars(Number(wrap.dataset.value||0)));
+}
+function previewStar(e, i){
+  // simple: full star preview (half-star can be added later)
+  paintStars(i);
+}
+function setStarValue(v){
+  const wrap = $("starPick");
+  wrap.dataset.value = String(v);
+  paintStars(v);
+  $("rateVal").textContent = v ? Number(v).toFixed(1) : "—";
+}
+function paintStars(v){
+  $$("#starPick button").forEach(btn => {
+    const n = Number(btn.dataset.v);
+    btn.classList.toggle("lit", n <= v);
+  });
+}
+function updateCharCount(){
+  const len = $("rateReview").value.length;
+  $("charCount").textContent = `${len} / 280`;
+}
+function toggleSwitch(el){
+  const on = el.classList.toggle("on");
+  el.setAttribute("aria-checked", on ? "true":"false");
+}
+function setSwitch(el, on){
+  el.classList.toggle("on", !!on);
+  el.setAttribute("aria-checked", on ? "true":"false");
+}
+
+function saveLog(){
+  if(!activeRateTitleId) return;
+  const t = getTitle(activeRateTitleId);
+  const rating = Number($("starPick").dataset.value || 0);
+  const review = $("rateReview").value.trim();
+  const watchedOn = $("rateDate").value || todayISO();
+  const rewatch = $("rewatchSwitch").classList.contains("on");
+  const liked = $("likeSwitch").classList.contains("on");
+
+  if(rating === 0){
+    toast("Bir puan seç (1-5 yıldız).");
+    return;
+  }
+
+  if(activeRateLogId){
+    const idx = state.logs.findIndex(l=>l.id===activeRateLogId);
+    if(idx >= 0){
+      state.logs[idx] = { ...state.logs[idx], rating, review, watchedOn, rewatch, liked, updatedAt: new Date().toISOString() };
+    }
+    toast("Kayıt güncellendi.");
+  } else {
+    const log = {
+      id: uid("l"),
+      titleId: activeRateTitleId,
+      type: t.type,
+      rating,
+      review,
+      watchedOn,
+      liked,
+      rewatch,
+      createdAt: new Date().toISOString()
+    };
+    state.logs.unshift(log);
+
+    // watchlist'ten çıkar
+    state.watchlist = state.watchlist.filter(id=>id !== activeRateTitleId);
+
+    // basit rozet kontrolü
+    maybeAwardBadges();
+
+    // arkadaş akışına da ekle (demo)
+    state.friendActivity.unshift({
+      who: state.profile.name.split(" ")[0] || "Sen",
+      handle: state.profile.handle,
+      text: `${t.title} için ${rating.toFixed(1)} yıldız verdi.`,
+      when: "şimdi",
+      posterId: t.id
+    });
+
+    toast("Günlüğe kaydedildi.");
+  }
+
+  saveState();
+
+  // # SUPABASE: Kayıt ekleme/güncelleme
+  // # if (USE_SUPABASE && sb) {
+  // #   const payload = { user_id: currentUser.id, title_id: dbTitleId, rating, review, watched_on: watchedOn, liked, rewatch, status: 'watched' };
+  // #   if (activeRateLogIdIsUuid) await sb.from('logs').update(payload).eq('id', activeRateLogId);
+  // #   else await sb.from('logs').insert(payload);
+  // # }
+
+  closeModal('modal-rate');
+  renderAll();
+  // if we were on detail, refresh it
+  if(currentView === "detail" && currentDetailId) openDetail(currentDetailId, true);
+}
+
+function maybeAwardBadges(){
+  // demo: badge logic local only
+  // # SUPABASE: rozetleri sunucuda da kontrol etmek için edge function veya DB trigger kullanılabilir.
+  // # Örn. insert into user_badges ... on conflict do nothing
+}
+
+/* -------------------- DETAIL -------------------- */
+function openDetail(titleId, silent){
+  const t = getTitle(titleId);
+  if(!t) return;
+  currentDetailId = titleId;
+  const log = state.logs.find(l=>l.titleId===titleId);
+  const inWatchlist = state.watchlist.includes(titleId);
+
+  const myReview = log ? `
+    <div class="section-head"><h2>Senin kaydın</h2><button class="link" onclick="openRate('${t.id}','${log.id}')">Düzenle</button></div>
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
+        <div>${starsHTML(log.rating||0,'mid')}</div>
+        <span class="meta">${fmtDate(log.watchedOn)}</span>
+      </div>
+      ${log.review ? `<p style="color:#D9D1E2;font-size:.92rem;line-height:1.6">“${escapeHtml(log.review)}”</p>` : `<p class="meta">Yorum eklenmemiş.</p>`}
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        ${log.liked ? '<span class="tag">❤ Beğendin</span>' : ''}
+        ${log.rewatch ? '<span class="tag">↻ Tekrar izleme</span>' : ''}
+      </div>
+    </div>` : '';
+
+  const others = (state.friendActivity||[]).filter(a=>a.posterId===titleId).slice(0,2);
+  const othersHTML = others.length ? `
+    <div class="section-head"><h2>Arkadaşlarından</h2></div>
+    <div class="card" style="padding:8px 14px">
+      ${others.map(a=>`
+        <div class="mini-review">
+          <div class="av sm">${escapeHtml(initials(a.who))}</div>
+          <div><b>${escapeHtml(a.who)}</b> <span class="meta">· ${escapeHtml(a.when)}</span><div style="margin-top:2px">${escapeHtml(a.text)}</div></div>
+        </div>`).join('')}
+    </div>` : '';
+
+  // similar by shared genre
+  const similar = CATALOG.filter(x=>x.id!==t.id && x.genres.some(g=>t.genres.includes(g))).slice(0,4);
+
+  $("detailContent").innerHTML = `
+    <div class="detail-hero">
+      <img src="${escapeHtml(t.backdrop || t.poster)}" alt="" loading="lazy">
+      <div class="detail-shade"></div>
+      <button class="iconbtn back-btn" onclick="closeDetail()" aria-label="Geri" style="background:rgba(12,9,16,.55);backdrop-filter:blur(6px)"><svg class="ic"><use href="#i-back"/></svg></button>
+    </div>
+    <div class="detail-body">
+      <span class="tag">${t.type==='tv'?'Dizi':'Film'}</span>
+      <h1 class="detail-title">${escapeHtml(t.title)}</h1>
+      <div class="meta">${t.year} · ${escapeHtml(t.director)} · ${t.runtime} dk · ${escapeHtml(t.genres.join(', '))}</div>
+
+      <div class="score-row">
+        <div>
+          <div class="score">${t.vote ? t.vote.toFixed(1) : '—'}</div>
+          <small class="meta">topluluk puanı</small>
+        </div>
+        <div style="margin-left:auto;text-align:right">
+          ${log ? `<div class="meta">Senin puanın</div><div style="color:var(--star);font:700 1.3rem var(--display)">${Number(log.rating).toFixed(1)}</div>` : `<div class="meta">Henüz puanlamadın</div>`}
+        </div>
+      </div>
+
+      <p class="syn">${escapeHtml(t.overview || '')}</p>
+
+      <div class="actions-row">
+        <button class="btn pri" onclick="openRate('${t.id}')">${log ? 'Kaydı düzenle' : 'Puanla / Günlüğe ekle'}</button>
+        <button class="btn ghost" onclick="toggleWatchlist('${t.id}')">${inWatchlist ? 'Listemde ✓' : 'Listeme ekle'}</button>
+      </div>
+
+      ${myReview}
+      ${othersHTML}
+
+      <div class="section-head"><h2>Benzer yapımlar</h2></div>
+      <div class="detail-poster-row">
+        ${similar.map(s=>`
+          <figure onclick="openDetail('${s.id}')">
+            <img class="poster" src="${escapeHtml(s.poster)}" alt="${escapeHtml(s.title)}" loading="lazy">
+            <figcaption>${escapeHtml(s.title)}</figcaption>
+          </figure>`).join('')}
+      </div>
+    </div>`;
+
+  // show detail view
+  $$(".view").forEach(v => v.classList.add("hide"));
+  $("view-detail").classList.remove("hide");
+  currentView = "detail";
+  $("topTitle").innerHTML = `<span>Detay</span>`;
+  $$("[data-nav]").forEach(btn => btn.classList.remove("active"));
+  if(!silent) window.scrollTo({top:0, behavior:"smooth"});
+}
+
+function closeDetail(){
+  // go back to previous sensible view
+  navigate(currentDetailId && wasFromLibrary() ? 'library' : 'home');
+}
+function wasFromLibrary(){ return false; } // simple; could track history
+
+function toggleWatchlist(titleId){
+  const i = state.watchlist.indexOf(titleId);
+  if(i>=0){ state.watchlist.splice(i,1); toast("Listeden çıkarıldı."); }
+  else { state.watchlist.push(titleId); toast("İzleme listene eklendi."); }
+  saveState();
+  if(currentDetailId === titleId) openDetail(titleId, true);
+}
+
+/* -------------------- PROFILE -------------------- */
+function renderProfile(){
+  const p = state.profile;
+  $("profileName").textContent = p.name || "İsimsiz";
+  $("profileHandle").textContent = "@" + (p.handle || "kullanici");
+  $("profileBio").textContent = p.bio || "Henüz bio eklenmedi.";
+  const av = $("profileAvatar");
+  if(p.avatar){ av.innerHTML = `<img src="${escapeHtml(p.avatar)}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover">`; av.style.background="transparent"; }
+  else { av.textContent = initials(p.name); av.style.background=""; }
+  const cover = $("profileCover");
+  if(p.cover){ cover.style.backgroundImage = `linear-gradient(to bottom, rgba(0,0,0,.05), rgba(20,16,24,.35)), url('${escapeHtml(p.cover)}')`; }
+  else { cover.style.backgroundImage = ""; }
+
+  const films = state.logs.filter(l=>l.type==='movie').length;
+  const shows = state.logs.filter(l=>l.type==='tv').length;
+  const reviews = state.logs.filter(l=>l.review && l.review.trim()).length;
+  $("pStatFilms").textContent = films;
+  $("pStatShows").textContent = shows;
+  $("pStatReviews").textContent = reviews;
+  $("pStatFriends").textContent = state.friends.length;
+
+  // shelves
+  renderShelves();
+  // badges
+  renderBadges();
+  // recent
+  renderProfileRecent();
+}
+
+function renderShelves(){
+  const wrap = $("shelfRow");
+  if(!state.shelves.length){
+    wrap.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Henüz raf yok</b>Kendi tematik raflarını oluştur.</div>`;
+    return;
+  }
+  wrap.innerHTML = state.shelves.map(s=>{
+    const covers = s.titleIds.map(id=>posterOf(id)).filter(Boolean).slice(0,3);
+    while(covers.length < 3) covers.push("https://placehold.co/200x300/2a2234/8e859b?text=+");
+    return `
+      <button class="shelf-card" onclick="toast('${escapeHtml(s.name)} rafı (demo görünüm)')">
+        <div class="shelf-covers">
+          ${covers.map(c=>`<img src="${escapeHtml(c)}" alt="" loading="lazy">`).join('')}
+        </div>
+        <b>${escapeHtml(s.name)}</b>
+        <span>${s.titleIds.length} yapım</span>
+      </button>`;
+  }).join('');
+}
+
+function renderBadges(){
+  const allBadges = [
+    { id:'first_log', name:'İlk Kayıt', icon:'🎬', rule: ()=>state.logs.length>=1 },
+    { id:'ten_reviews', name:'Eleştirmen', icon:'✍️', rule: ()=>state.logs.filter(l=>l.review&&l.review.trim()).length>=5 },
+    { id:'fifty_films', name:'Sinefil', icon:'🏆', rule: ()=>state.logs.filter(l=>l.type==='movie').length>=10 },
+    { id:'social', name:'Sosyal', icon:'🤝', rule: ()=>state.friends.length>=3 },
+    { id:'noir_lover', name:'Gece Kuşu', icon:'🌙', rule: ()=>state.logs.some(l=>{const t=getTitle(l.titleId); return t && t.genres.includes('Gerilim');}) },
+    { id:'romance', name:'Romantik', icon:'💌', rule: ()=>state.logs.filter(l=>{const t=getTitle(l.titleId); return t && t.genres.includes('Romantik');}).length>=2 },
+  ];
+  let earned = 0;
+  $("badgeRow").innerHTML = allBadges.map(b=>{
+    const ok = b.rule();
+    if(ok) earned++;
+    return `
+      <div class="badge ${ok?'':'locked'}" title="${escapeHtml(b.name)}">
+        <div class="b-icon">${b.icon}</div>
+        <span>${escapeHtml(b.name)}</span>
+      </div>`;
+  }).join('');
+  $("badgeCount").textContent = `${earned} / ${allBadges.length}`;
+}
+
+function renderProfileRecent(){
+  const items = state.logs.slice(0,3);
+  if(!items.length){
+    $("profileRecent").innerHTML = `<div class="empty"><b>Henüz kayıt yok</b>İzlediğin bir filmi ekle.</div>`;
+    return;
+  }
+  $("profileRecent").innerHTML = items.map(l=>{
+    const t = getTitle(l.titleId); if(!t) return '';
+    return `
+      <button class="entry" onclick="openDetail('${t.id}')">
+        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+        <div class="entry-t">
+          <div class="entry-top"><strong>${escapeHtml(t.title)}</strong><span class="rt">${l.rating?Number(l.rating).toFixed(1):'—'}</span></div>
+          <div class="entry-meta">${fmtDate(l.watchedOn)}</div>
+          ${l.review ? `<p class="rv-q">“${escapeHtml(l.review)}”</p>` : ''}
+        </div>
+      </button>`;
+  }).join('');
+}
+
+/* -------------------- TOGETHER -------------------- */
+function renderTogether(){
+  renderSharedLists();
+  renderFriends();
+}
+
+function renderSharedLists(){
+  const wrap = $("sharedLists");
+  if(!state.sharedLists.length){
+    wrap.innerHTML = `<div class="empty"><b>Henüz ortak liste yok</b>"Yeni liste" ile arkadaşlarınla bir liste oluştur.</div>`;
+    return;
+  }
+  wrap.innerHTML = state.sharedLists.map(list=>{
+    const covers = list.items.map(it=>posterOf(it.titleId)).filter(Boolean).slice(0,3);
+    while(covers.length < 3) covers.push("https://placehold.co/200x300/2a2234/8e859b?text=+");
+    const next = list.items.find(it=>it.plannedFor);
+    const nextTitle = next ? getTitle(next.titleId) : null;
+    return `
+      <button class="share-card" onclick="openListDetail('${list.id}')">
+        <div class="stack">
+          ${covers.map(c=>`<img src="${escapeHtml(c)}" alt="" loading="lazy">`).join('')}
+        </div>
+        <div class="share-t">
+          <strong>${escapeHtml(list.name)}</strong>
+          <span class="meta">${list.items.length} yapım · ${list.members.length} kişi</span>
+          ${nextTitle ? `<span class="next-chip">📅 ${escapeHtml(nextTitle.title)} · ${shortDate(next.plannedFor)}</span>` : `<span class="meta">Planlanmış film yok</span>`}
+        </div>
+        <div class="avs">
+          ${list.members.slice(0,3).map(m=>`<div class="av sm">${escapeHtml(initials(m))}</div>`).join('')}
+        </div>
+      </button>`;
+  }).join('');
+}
+
+function renderFriends(){
+  const wrap = $("friendsList");
+  if(!state.friends.length){
+    wrap.innerHTML = `<div class="empty"><b>Henüz arkadaş yok</b>Kullanıcı adıyla arkadaş ekle.</div>`;
+    return;
+  }
+  wrap.innerHTML = state.friends.map(f=>`
+    <div class="friend-row">
+      <div class="av">${escapeHtml(initials(f.name))}</div>
+      <div class="f-info">
+        <b>${escapeHtml(f.name)}</b>
+        <span>@${escapeHtml(f.handle)}</span>
+      </div>
+      <button class="btn xs ghost" onclick="removeFriend('${f.id}')">Çıkar</button>
+    </div>`).join('');
+}
+
+function openCreateList(){
+  $("listName").value = "";
+  $("listDesc").value = "";
+  openModal("modal-create-list");
+}
+function createSharedList(){
+  const name = $("listName").value.trim();
+  const desc = $("listDesc").value.trim();
+  if(!name){ toast("Liste adı yaz."); return; }
+  state.sharedLists.unshift({
+    id: uid("sl"),
+    name, desc,
+    members: [state.profile.handle || "sen"],
+    items: []
+  });
+  saveState();
+  closeModal("modal-create-list");
+  renderTogether();
+  toast("Liste oluşturuldu.");
+
+  // # SUPABASE:
+  // # const { data: list } = await sb.from('shared_lists').insert({ owner_id: currentUser.id, name, description: desc }).select().single();
+  // # await sb.from('shared_list_members').insert({ list_id: list.id, user_id: currentUser.id, role: 'owner' });
+}
+
+let activeListId = null;
+function openListDetail(listId){
+  activeListId = listId;
+  const list = state.sharedLists.find(l=>l.id===listId);
+  if(!list) return;
+  $("listDetailTitle").textContent = list.name;
+  $("listDetailDesc").textContent = `${list.desc || 'Ortak liste'} · ${list.members.length} kişi`;
+
+  const options = CATALOG.map(t=>`<option value="${t.id}">${escapeHtml(t.title)} (${t.year})</option>`).join('');
+  $("listAddSelect").innerHTML = `<option value="">Bir yapım seç...</option>` + options;
+
+  renderListDetailItems(list);
+  openModal("modal-list-detail");
+}
+function renderListDetailItems(list){
+  if(!list.items.length){
+    $("listDetailItems").innerHTML = `<div class="empty"><b>Liste boş</b>Aşağıdan bir yapım ekle.</div>`;
+    return;
+  }
+  $("listDetailItems").innerHTML = list.items.map(it=>{
+    const t = getTitle(it.titleId); if(!t) return '';
+    const voters = it.votes || [];
+    const voted = voters.includes(state.profile.handle);
+    return `
+      <div class="res">
+        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+        <div class="res-t">
+          <strong>${escapeHtml(t.title)}</strong>
+          <span>${t.year} · ${voters.length} oy ${it.plannedFor ? '· '+shortDate(it.plannedFor) : ''}</span>
+        </div>
+        <button class="btn xs ${voted?'pri':'ghost'}" onclick="toggleVote('${list.id}','${it.titleId}')">${voted?'Oy verdin':'Oy ver'}</button>
+      </div>`;
+  }).join('');
+}
+function addItemToList(){
+  const list = state.sharedLists.find(l=>l.id===activeListId);
+  const titleId = $("listAddSelect").value;
+  if(!list || !titleId){ toast("Bir yapım seç."); return; }
+  if(list.items.some(i=>i.titleId===titleId)){ toast("Bu yapım zaten listede."); return; }
+  list.items.push({ titleId, votes:[], plannedFor:null, addedBy: state.profile.handle });
+  saveState();
+  renderListDetailItems(list);
+  renderTogether();
+  toast("Listeye eklendi.");
+  // # SUPABASE: await sb.from('shared_list_items').insert({ list_id: listId, title_id: dbTitleId, added_by: currentUser.id });
+}
+function toggleVote(listId, titleId){
+  const list = state.sharedLists.find(l=>l.id===listId);
+  if(!list) return;
+  const item = list.items.find(i=>i.titleId===titleId);
+  if(!item) return;
+  const me = state.profile.handle;
+  item.votes = item.votes || [];
+  const idx = item.votes.indexOf(me);
+  if(idx>=0) item.votes.splice(idx,1);
+  else item.votes.push(me);
+  saveState();
+  renderListDetailItems(list);
+  renderTogether();
+  // # SUPABASE: toggle = insert/delete on shared_list_votes (item_id, user_id)
+}
+
+function openAddFriend(){
+  $("friendHandle").value = "";
+  $("friendName").value = "";
+  openModal("modal-add-friend");
+}
+function addFriend(){
+  let handle = $("friendHandle").value.trim().replace(/^@/,'');
+  const name = $("friendName").value.trim() || handle;
+  if(!handle){ toast("Kullanıcı adı yaz."); return; }
+  if(handle === state.profile.handle){ toast("Kendini ekleyemezsin."); return; }
+  if(state.friends.some(f=>f.handle===handle)){ toast("Bu kişi zaten arkadaş listende."); return; }
+  state.friends.push({ id: uid("u"), name, handle, avatar:"" });
+  state.notifications.unshift({ id: uid("n"), type:"friend_accept", text:`<b>${escapeHtml(name)}</b> arkadaş olarak eklendi (demo).`, time:"şimdi", read:false });
+  saveState();
+  closeModal("modal-add-friend");
+  renderTogether();
+  renderProfile();
+  updateNotifDot();
+  toast("Arkadaş eklendi.");
+
+  // # SUPABASE:
+  // # 1) Kullanıcıyı bul: const { data: target } = await sb.from('profiles').select('id').eq('username', handle).single();
+  // # 2) İstek gönder: await sb.from('friendships').insert({ requester_id: currentUser.id, addressee_id: target.id, status:'pending' });
+  // # 3) Karşı taraf kabul edince status='accepted' olur (RLS update policy).
+}
+function removeFriend(id){
+  state.friends = state.friends.filter(f=>f.id!==id);
+  saveState();
+  renderTogether();
+  renderProfile();
+  toast("Arkadaş çıkarıldı.");
+  // # SUPABASE: await sb.from('friendships').delete().match({ ... }) veya status='blocked'
+}
+
+/* -------------------- NOTIFICATIONS -------------------- */
+function openNotifications(){
+  renderNotifications();
+  openModal("modal-notif");
+}
+function renderNotifications(){
+  const wrap = $("notifList");
+  if(!state.notifications.length){
+    wrap.innerHTML = `<div class="empty"><b>Bildirim yok</b>Yeni hareketler burada görünecek.</div>`;
+    return;
+  }
+  wrap.innerHTML = state.notifications.map(n=>`
+    <div class="notif-row ${n.read?'':'unread'}">
+      <div class="av sm">${n.type==='friend_accept'?'🤝':n.type==='list_vote'?'🎬':'✨'}</div>
+      <div class="n-body">
+        <p>${n.text}</p>
+        <span class="n-time">${escapeHtml(n.time||'')}</span>
+      </div>
+    </div>`).join('');
+}
+function markNotifsRead(){
+  state.notifications.forEach(n=>n.read=true);
+  saveState();
+  renderNotifications();
+  updateNotifDot();
+}
+function updateNotifDot(){
+  const hasUnread = state.notifications.some(n=>!n.read);
+  $("notifDot").style.display = hasUnread ? "block" : "none";
+}
+
+/* -------------------- PROFILE EDIT / SHELF / SETTINGS -------------------- */
+function openEditProfile(){
+  const p = state.profile;
+  $("editName").value = p.name || "";
+  $("editHandle").value = p.handle || "";
+  $("editBio").value = p.bio || "";
+  $("editAvatar").value = p.avatar || "";
+  $("editCover").value = p.cover || "";
+  openModal("modal-edit-profile");
+}
+function saveProfile(){
+  state.profile.name = $("editName").value.trim() || state.profile.name;
+  state.profile.handle = $("editHandle").value.trim().replace(/^@/,'').replace(/\s+/g,'').toLowerCase() || state.profile.handle;
+  state.profile.bio = $("editBio").value.trim();
+  state.profile.avatar = $("editAvatar").value.trim();
+  state.profile.cover = $("editCover").value.trim();
+  saveState();
+  renderAll();
+  closeModal("modal-edit-profile");
+  toast("Profil güncellendi.");
+
+  // # SUPABASE:
+  // # await sb.from('profiles').update({
+  // #   display_name: state.profile.name,
+  // #   username: state.profile.handle,
+  // #   bio: state.profile.bio,
+  // #   avatar_url: state.profile.avatar,
+  // #   cover_url: state.profile.cover
+  // # }).eq('id', currentUser.id);
+  //
+  // # SUPABASE STORAGE (avatar/kapak dosya yükleme):
+  // # const file = fileInput.files[0];
+  // # const path = `${currentUser.id}/${Date.now()}_${file.name}`;
+  // # const { error } = await sb.storage.from('avatars').upload(path, file, { upsert:true });
+  // # const { data } = sb.storage.from('avatars').getPublicUrl(path);
+  // # -> dönen publicUrl'i profiles.avatar_url olarak kaydet.
+}
+
+function openCreateShelf(){
+  $("shelfName").value = "";
+  $("shelfDesc").value = "";
+  openModal("modal-shelf");
+}
+function createShelf(){
+  const name = $("shelfName").value.trim();
+  const desc = $("shelfDesc").value.trim();
+  if(!name){ toast("Raf adı yaz."); return; }
+  state.shelves.unshift({ id: uid("s"), name, desc, titleIds: [] });
+  saveState();
+  closeModal("modal-shelf");
+  renderProfile();
+  toast("Raf oluşturuldu.");
+  // # SUPABASE: await sb.from('shelves').insert({ user_id: currentUser.id, name, description: desc, is_public: true });
+}
+
+function openSettings(){
+  $("sbStatus").textContent = USE_SUPABASE ? "Yapılandırılmış (USE_SUPABASE=true)" : "Bağlı değil (demo)";
+  $("sbStatus").style.color = USE_SUPABASE ? "#7bd88f" : "var(--star)";
+  $("authStatus").textContent = USE_SUPABASE
+    ? "Supabase modu açık. Oturum: (burada auth durumu gösterilebilir)."
+    : "Demo mod (localStorage). Supabase bağlamak için JS'deki ayarları aç.";
+  openModal("modal-settings");
+}
+
+/* -------------------- EXPORT / IMPORT -------------------- */
+function exportData(){
+  const blob = new Blob([JSON.stringify(state, null, 2)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "perde-veri.json";
+  a.click();
+  URL.revokeObjectURL(url);
+  toast("JSON indirildi.");
+}
+function importData(e){
+  const file = e.target.files?.[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try{
+      const data = JSON.parse(reader.result);
+      if(!data.profile || !Array.isArray(data.logs)) throw new Error("Geçersiz dosya");
+      state = { ...defaultState(), ...data };
+      saveState();
+      renderAll();
+      closeModal("modal-settings");
+      toast("Veri içe aktarıldı.");
+    }catch(err){
+      alert("Dosya okunamadı: " + err.message);
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = "";
+}
+
+/* -------------------- MODAL HELPERS -------------------- */
+function openModal(id){
+  const el = $(id);
+  if(!el) return;
+  el.classList.add("open");
+  document.body.style.overflow = "hidden";
+}
+function closeModal(id){
+  const el = $(id);
+  if(!el) return;
+  el.classList.remove("open");
+  // if no other modals open, restore scroll
+  if(!$$(".modal-overlay.open").length) document.body.style.overflow = "";
+}
+function overlayClose(e, id){
+  if(e.target === e.currentTarget) closeModal(id);
+}
+document.addEventListener("keydown", (e)=>{
+  if(e.key === "Escape"){
+    const open = $$(".modal-overlay.open");
+    if(open.length) closeModal(open[open.length-1].id);
+    else if(currentView === "detail") closeDetail();
+  }
+});
+
+/* -------------------- SUPABASE ENTEGRASYON NOKTALARI (REFERANS) --------------------
+# Aşağıda gerçek Supabase'e geçişte kullanılacak örnek akışlar özetlenmiştir.
+# Bu fonksiyonlar demo modda çağrılmaz; USE_SUPABASE=true olduğunda uyarlanır.
+#
+# async function sbInit() {
+#   if(!USE_SUPABASE) return;
+#   sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+#   const { data: { session } } = await sb.auth.getSession();
+#   if (session) await sbLoadUserData(session.user);
+#   sb.auth.onAuthStateChange(async (_event, session) => {
+#     if (session) await sbLoadUserData(session.user);
+#     else { currentUser = null; renderAll(); }
+#   });
+# }
+#
+# async function sbSignIn(email, password) {
+#   const { data, error } = await sb.auth.signInWithPassword({ email, password });
+#   if (error) throw error;
+#   return data;
+# }
+#
+# async function sbSignUp(email, password, displayName) {
+#   const { data, error } = await sb.auth.signUp({
+#     email, password,
+#     options: { data: { display_name: displayName } }
+#   });
+#   if (error) throw error;
+#   return data;
+# }
+#
+# async function sbLoadUserData(user) {
+#   currentUser = user;
+#   // profil
+#   const { data: profile } = await sb.from('profiles').select('*').eq('id', user.id).single();
+#   // loglar (başlık bilgisiyle)
+#   const { data: logs } = await sb.from('logs').select('*, titles(*)').eq('user_id', user.id).order('watched_on',{ascending:false});
+#   // raflar
+#   const { data: shelves } = await sb.from('shelves').select('*, shelf_items(*, titles(*))').eq('user_id', user.id);
+#   // arkadaşlar
+#   const { data: friends } = await sb.rpc('get_friends'); // veya friendships join
+#   // bildirimler
+#   const { data: notifs } = await sb.from('notifications').select('*').eq('user_id', user.id).order('created_at',{ascending:false}).limit(30);
+#   // state'i doldur ve renderAll()
+# }
+#
+# # Realtime bildirim aboneliği:
+# # sb.channel('notifs-'+user.id)
+# #   .on('postgres_changes', { event:'INSERT', schema:'public', table:'notifications', filter:`user_id=eq.${user.id}` },
+# #     payload => { state.notifications.unshift(mapNotif(payload.new)); updateNotifDot(); toast('Yeni bildirim'); })
+# #   .subscribe();
+#
+# # TMDB araması (Edge Function üzerinden, anahtar gizli):
+# # async function searchTMDB(query) {
+# #   const { data, error } = await sb.functions.invoke('tmdb-search', { body: { q: query } });
+# #   if (error) throw error;
+# #   return data.results;
+# # }
+----------------------------------------------------------------------------- */
+
+/* -------------------- SUPABASE OVERRIDES -------------------- */
+function openSettings(){
+  $("sbStatus").textContent = USE_SUPABASE ? "Bağlı (Supabase)" : "Demo";
+  $("sbStatus").style.color = "#7bd88f";
+  const authStatus = $("authStatus");
+  if(currentUser){
+    authStatus.innerHTML = `Giriş yapıldı: <b>${escapeHtml(currentUser.email||'')}</b> <button class="link" onclick="signOut()">Çıkış yap</button>`;
+  } else {
+    authStatus.innerHTML = `Giriş yapılmadı. <button class="link" onclick="closeModal('modal-settings');openAuth()">Giriş / Kayıt</button>`;
+  }
+  openModal("modal-settings");
+}
+
+function requireAuth(){
+  if(!currentUser){ toast('Önce giriş yapmalısın.'); openAuth(); return false; }
+  return true;
+}
+
+async function saveLog(){
+  if(!activeRateTitleId) return;
+  if(!requireAuth()) return;
+  const t = getTitle(activeRateTitleId);
+  const rating = Number($("starPick").dataset.value || 0);
+  const review = $("rateReview").value.trim();
+  const watchedOn = $("rateDate").value || todayISO();
+  const rewatch = $("rewatchSwitch").classList.contains("on");
+  const liked = $("likeSwitch").classList.contains("on");
+  if(rating === 0){ toast("Bir puan seç (1-5 yıldız)."); return; }
+
+  try{
+    const dbTitleId = await ensureTitleInDb(t);
+    if(!dbTitleId){ toast('Film kaydı oluşturulamadı.'); return; }
+
+    if(activeRateLogId && !String(activeRateLogId).startsWith('l_')){
+      // existing db log
+      const { error } = await sb.from('logs').update({ rating, review, watched_on: watchedOn, liked, rewatch }).eq('id', activeRateLogId).eq('user_id', currentUser.id);
+      if(error) throw error;
+      toast('Kayıt güncellendi.');
+    } else {
+      // check if already logged
+      const { data: existing } = await sb.from('logs').select('id').eq('user_id', currentUser.id).eq('title_id', dbTitleId).maybeSingle();
+      if(existing){
+        const { error } = await sb.from('logs').update({ rating, review, watched_on: watchedOn, liked, rewatch }).eq('id', existing.id);
+        if(error) throw error;
+        toast('Kayıt güncellendi.');
+      } else {
+        const { error } = await sb.from('logs').insert({ user_id: currentUser.id, title_id: dbTitleId, rating, review, watched_on: watchedOn, liked, rewatch, status:'watched' });
+        if(error) throw error;
+        toast('Günlüğe kaydedildi.');
+      }
+      // remove from watchlist
+      await sb.from('watchlist').delete().eq('user_id', currentUser.id).eq('title_id', dbTitleId);
+    }
+    closeModal('modal-rate');
+    await loadAllFromSupabase();
+    renderAll();
+    if(currentView === 'detail' && currentDetailId) openDetail(currentDetailId, true);
+  }catch(e){
+    console.error(e);
+    toast('Hata: ' + (e.message||e));
+  }
+}
+
+async function toggleWatchlist(titleId){
+  if(!requireAuth()) return;
+  const t = getTitle(titleId);
+  try{
+    const dbTitleId = await ensureTitleInDb(t);
+    const { data: existing } = await sb.from('watchlist').select('id').eq('user_id', currentUser.id).eq('title_id', dbTitleId).maybeSingle();
+    if(existing){
+      await sb.from('watchlist').delete().eq('id', existing.id);
+      toast('Listeden çıkarıldı.');
+    } else {
+      await sb.from('watchlist').insert({ user_id: currentUser.id, title_id: dbTitleId });
+      toast('İzleme listene eklendi.');
+    }
+    await loadAllFromSupabase();
+    if(currentDetailId === titleId) openDetail(titleId, true);
+  }catch(e){ toast('Hata: ' + (e.message||e)); }
+}
+
+async function loadFriends(){
+  if(!currentUser) return;
+  const { data, error } = await sb.from('friendships').select('*').or(`requester_id.eq.${currentUser.id},addressee_id.eq.${currentUser.id}`).eq('status','accepted');
+  if(error){ console.warn(error); return; }
+  const otherIds = (data||[]).map(f => f.requester_id === currentUser.id ? f.addressee_id : f.requester_id);
+  if(!otherIds.length){ state.friends = []; return; }
+  const { data: profiles } = await sb.from('profiles').select('id,username,display_name,avatar_url').in('id', otherIds);
+  state.friends = (profiles||[]).map(p=>({ id:p.id, name:p.display_name||p.username||'Kullanıcı', handle:p.username||p.id.slice(0,8), avatar:p.avatar_url||'' }));
+  // friend activity: recent logs from friends
+  const { data: flogs } = await sb.from('logs').select('*, titles(title,poster_url,media_type,external_id,source,year,genres,overview,director,runtime_min), profiles:profiles!logs_user_id_fkey(display_name,username)').in('user_id', otherIds).order('created_at',{ascending:false}).limit(10);
+  state.friendActivity = (flogs||[]).map(l => {
+    if(l.titles) dbTitleToLocal(l.titles);
+    const titleId = l.titles ? ('db_' + l.titles.id) : null;
+    const who = l.profiles?.display_name || l.profiles?.username || 'Arkadaş';
+    return { who, handle: l.profiles?.username||'', text: `${l.titles?.title||'Bir film'} ${l.rating ? 'için '+Number(l.rating).toFixed(1)+' yıldız verdi.' : 'izledi.'}`, when: timeAgo(l.created_at), posterId: titleId };
+  });
+}
+
+async function addFriend(){
+  if(!requireAuth()) return;
+  let handle = $("friendHandle").value.trim().replace(/^@/,'').toLowerCase();
+  if(!handle){ toast("Kullanıcı adı yaz."); return; }
+  try{
+    const { data: target, error } = await sb.from('profiles').select('id,username,display_name').eq('username', handle).maybeSingle();
+    if(error) throw error;
+    if(!target){ toast('Kullanıcı bulunamadı. Önce o kişinin kayıt olması gerekir.'); return; }
+    if(target.id === currentUser.id){ toast('Kendini ekleyemezsin.'); return; }
+    const { error: insErr } = await sb.from('friendships').insert({ requester_id: currentUser.id, addressee_id: target.id, status:'accepted' });
+    if(insErr){
+      // maybe reverse exists or pending
+      const { error: upErr } = await sb.from('friendships').update({ status:'accepted' }).or(`and(requester_id.eq.${target.id},addressee_id.eq.${currentUser.id}),and(requester_id.eq.${currentUser.id},addressee_id.eq.${target.id})`);
+      if(upErr) throw insErr;
+    }
+    // notify other
+    await sb.from('notifications').insert({ user_id: target.id, type:'friend_accept', actor_id: currentUser.id, payload:{ text: `${state.profile.name} seni arkadaş ekledi.` } });
+    closeModal('modal-add-friend');
+    await loadAllFromSupabase();
+    renderAll();
+    toast('Arkadaş eklendi.');
+  }catch(e){ console.error(e); toast('Hata: ' + (e.message||e)); }
+}
+
+async function removeFriend(id){
+  if(!requireAuth()) return;
+  try{
+    await sb.from('friendships').delete().or(`and(requester_id.eq.${currentUser.id},addressee_id.eq.${id}),and(requester_id.eq.${id},addressee_id.eq.${currentUser.id})`);
+    await loadAllFromSupabase();
+    renderAll();
+    toast('Arkadaş çıkarıldı.');
+  }catch(e){ toast('Hata: '+(e.message||e)); }
+}
+async function loadSharedLists(){
+  if(!currentUser) return;
+  // lists I own or I'm a member of
+  const { data: memberRows } = await sb.from('shared_list_members').select('list_id').eq('user_id', currentUser.id);
+  const ids = (memberRows||[]).map(r=>r.list_id);
+  // also owned
+  const { data: owned } = await sb.from('shared_lists').select('id').eq('owner_id', currentUser.id);
+  (owned||[]).forEach(r=>{ if(!ids.includes(r.id)) ids.push(r.id); });
+  if(!ids.length){ state.sharedLists = []; return; }
+  const { data: lists } = await sb.from('shared_lists').select('*').in('id', ids).order('created_at',{ascending:false});
+  const { data: members } = await sb.from('shared_list_members').select('list_id, user_id, profiles(username,display_name)').in('list_id', ids);
+  const { data: items } = await sb.from('shared_list_items').select('*, titles(*)').in('list_id', ids).order('created_at',{ascending:true});
+  const itemIds = (items||[]).map(i=>i.id);
+  let votes = [];
+  if(itemIds.length){
+    const vr = await sb.from('shared_list_votes').select('*').in('item_id', itemIds);
+    votes = vr.data || [];
+  }
+  state.sharedLists = (lists||[]).map(l => {
+    const mems = (members||[]).filter(m=>m.list_id===l.id).map(m=>m.profiles?.username||m.user_id.slice(0,6));
+    const lits = (items||[]).filter(i=>i.list_id===l.id).map(i=>{
+      if(i.titles) dbTitleToLocal(i.titles);
+      const v = votes.filter(x=>x.item_id===i.id).map(x=>x.user_id);
+      return { id:i.id, titleId: i.titles ? ('db_'+i.titles.id) : null, dbTitleId:i.title_id, votes: v, myVote: v.includes(currentUser?.id), plannedFor: i.planned_for };
+    }).filter(i=>i.titleId);
+    return { id:l.id, name:l.name, desc:l.description||'', members:mems, items:lits, owner_id:l.owner_id };
+  });
+}
+
+async function createSharedList(){
+  if(!requireAuth()) return;
+  const name = $("listName").value.trim();
+  const desc = $("listDesc").value.trim();
+  if(!name){ toast("Liste adı yaz."); return; }
+  try{
+    const { data: list, error } = await sb.from('shared_lists').insert({ owner_id: currentUser.id, name, description: desc }).select().single();
+    if(error) throw error;
+    await sb.from('shared_list_members').insert({ list_id: list.id, user_id: currentUser.id, role:'owner' });
+    closeModal('modal-create-list');
+    await loadAllFromSupabase();
+    renderTogether();
+    toast('Liste oluşturuldu.');
+  }catch(e){ toast('Hata: '+(e.message||e)); }
+}
+
+async function addItemToList(){
+  if(!requireAuth()) return;
+  const list = state.sharedLists.find(l=>l.id===activeListId);
+  const titleId = $("listAddSelect").value;
+  if(!list || !titleId){ toast("Bir yapım seç."); return; }
+  const t = getTitle(titleId);
+  try{
+    const dbTitleId = await ensureTitleInDb(t);
+    const { error } = await sb.from('shared_list_items').insert({ list_id: list.id, title_id: dbTitleId, added_by: currentUser.id });
+    if(error) throw error;
+    await loadAllFromSupabase();
+    const updated = state.sharedLists.find(l=>l.id===activeListId);
+    if(updated) renderListDetailItems(updated);
+    renderTogether();
+    toast('Listeye eklendi.');
+  }catch(e){ toast('Hata: '+(e.message||e)); }
+}
+
+async function toggleVote(listId, itemTitleOrId){
+  // itemTitleOrId here is titleId from our render; find item
+  if(!requireAuth()) return;
+  const list = state.sharedLists.find(l=>l.id===listId);
+  if(!list) return;
+  const item = list.items.find(i=>i.titleId===itemTitleOrId);
+  if(!item || !item.id) return;
+  try{
+    if(item.myVote){
+      await sb.from('shared_list_votes').delete().eq('item_id', item.id).eq('user_id', currentUser.id);
+    } else {
+      await sb.from('shared_list_votes').insert({ item_id: item.id, user_id: currentUser.id, value: 1 });
+    }
+    await loadAllFromSupabase();
+    const updated = state.sharedLists.find(l=>l.id===listId);
+    if(updated) renderListDetailItems(updated);
+    renderTogether();
+  }catch(e){ toast('Hata: '+(e.message||e)); }
+}
+
+function renderListDetailItems(list){
+  if(!list.items.length){
+    $("listDetailItems").innerHTML = `<div class="empty"><b>Liste boş</b>Aşağıdan bir yapım ekle.</div>`;
+    return;
+  }
+  $("listDetailItems").innerHTML = list.items.map(it=>{
+    const t = getTitle(it.titleId); if(!t) return '';
+    const voters = it.votes || [];
+    const voted = !!it.myVote;
+    return `
+      <div class="res">
+        <img class="poster" src="${escapeHtml(t.poster)}" alt="" loading="lazy">
+        <div class="res-t">
+          <strong>${escapeHtml(t.title)}</strong>
+          <span>${t.year||''} · ${voters.length} oy ${it.plannedFor ? '· '+shortDate(it.plannedFor) : ''}</span>
+        </div>
+        <button class="btn xs ${voted?'pri':'ghost'}" onclick="toggleVote('${list.id}','${it.titleId}')">${voted?'Oy verdin':'Oy ver'}</button>
+      </div>`;
+  }).join('');
+}
+
+async function createShelf(){
+  if(!requireAuth()) return;
+  const name = $("shelfName").value.trim();
+  const desc = $("shelfDesc").value.trim();
+  if(!name){ toast("Raf adı yaz."); return; }
+  try{
+    const { error } = await sb.from('shelves').insert({ user_id: currentUser.id, name, description: desc, is_public: true });
+    if(error) throw error;
+    closeModal("modal-shelf");
+    await loadAllFromSupabase();
+    renderProfile();
+    toast('Raf oluşturuldu.');
+  }catch(e){ toast('Hata: '+(e.message||e)); }
+}
+
+async function saveProfile(){
+  if(!requireAuth()) return;
+  state.profile.name = $("editName").value.trim() || state.profile.name;
+  state.profile.handle = $("editHandle").value.trim().replace(/^@/,'').replace(/\s+/g,'').toLowerCase() || state.profile.handle;
+  state.profile.bio = $("editBio").value.trim();
+  state.profile.avatar = $("editAvatar").value.trim();
+  state.profile.cover = $("editCover").value.trim();
+  try{
+    const { error } = await sb.from('profiles').update({
+      display_name: state.profile.name,
+      username: state.profile.handle,
+      bio: state.profile.bio,
+      avatar_url: state.profile.avatar,
+      cover_url: state.profile.cover
+    }).eq('id', currentUser.id);
+    if(error) throw error;
+    closeModal("modal-edit-profile");
+    renderAll();
+    toast('Profil güncellendi.');
+  }catch(e){ toast('Hata: '+(e.message||e)); }
+}
+
+async function markNotifsRead(){
+  if(!currentUser) return;
+  await sb.from('notifications').update({ read:true }).eq('user_id', currentUser.id).eq('read', false);
+  state.notifications.forEach(n=>n.read=true);
+  renderNotifications();
+  updateNotifDot();
+}
+
+function resetDemo(){
+  // in supabase mode, just reload
+  location.reload();
+}
+
+// show auth button in topbar when logged out
+function updateAuthUI(){
+  // handled by showAuthBanner/render
+}
+/* -------------------- INIT -------------------- */
+async function init(){
+  buildStarPicker();
+  loadCache();
+  renderAll();
+  navigate('home');
+  // load real movies first (so UI has content)
+  loadRealMovies();
+  // then connect supabase
+  try{
+    await sbInit();
+  }catch(e){
+    console.error('Supabase init error', e);
+    toast('Supabase bağlantı hatası. Yine de filmleri gezebilirsin.');
+  }
+}
+
+init();
+</script>
+</body>
+</html>
+
